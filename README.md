@@ -26,4 +26,6 @@ asyncio.run(main())
 
 See a full example [here](scripts/example.py). Run as `MARO_TOKEN=<token> uv run python scripts/example.py <host>`
 
+Machines announce the API over mDNS as `_maro._tcp` on port 443. The service is named after the machine's ID, and its TXT record `model=mm1` marks a Model 1
+
 Regenerate from the API: run `uv run python scripts/generate.py`
