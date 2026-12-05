@@ -7,6 +7,8 @@ name = "maro-api"
 version = "0.1.0"
 description = "Async client for the local REST API of MARO espresso machines"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "MARO Coffee Engineering GmbH" }]
 maintainers = [{ name = "Mimoja" }, { name = "Zaunei" }]
 requires-python = ">=3.13"
@@ -45,7 +47,7 @@ dev = [
 packages = ["src/maro_api"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "scripts", "spec", "README.md"]
+include = ["src", "tests", "scripts", "spec", "README.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
