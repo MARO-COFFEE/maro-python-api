@@ -1,0 +1,186 @@
+openapi: 3.1.0
+info:
+  title: MARO REST API
+  version: "1"
+  description: |
+    Check the machine's status, wake it up or put it to sleep, pick the brew profile. That's it.
+
+    **Auth:** Bearer token on every `/api` request. Find it in *Settings -> System -> API Token*.
+
+    **HTTPS only:** port 443, TLS 1.3.
+
+    **Errors** are passed via the status code: `400` bad body, `401` bad token, `404` unknown path,
+    `405` wrong method, `409` machine busy.
+
+    **Limitations:** Actions and profile changes need the machine idle; asleep, locked and preheating count.
+
+servers:
+  - url: /
+    description: The machine serving this page
+  - url: https://{host}
+    variables:
+      host:
+        default: maro-api
+        description: "`maro-api`, the certificate's name, resolved to the machine's address (curl's `--resolve`)"
+
+security:
+  - token: []
+
+tags:
+  - name: Status
+  - name: Actions
+  - name: Profiles
+    description: Brew profiles of the diary, each of a coffee of a roaster
+
+paths:
+  /api/status:
+    get:
+      tags: [Status]
+      operationId: getStatus
+      summary: What the machine is doing
+      responses:
+        "200":
+          description: The status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+              examples:
+                idle: { value: { status: idle } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/action:
+    post:
+      tags: [Actions]
+      operationId: postAction
+      summary: Wake the machine or send it to sleep
+      description: |
+        - `preheat` wakes the machine from sleep, and it heats up; the screen stays locked, so the status reads
+          `preheating`, then `preheated`. Already awake, locked or not: nothing to do, `200`.
+        - `sleep` sends the idle machine to sleep and switches the display off. Already asleep: `200`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ActionRequest" }
+            examples:
+              preheat: { value: { action: preheat } }
+              sleep: { value: { action: sleep } }
+      responses:
+        "200":
+          description: Success with the current (new) state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "400": { description: "No JSON body, or `action` missing or not one of preheat, sleep" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { description: The machine is busy (brewing, cleaning, steaming, ...) }
+
+  /api/profiles:
+    get:
+      tags: [Profiles]
+      operationId: getProfiles
+      summary: Every brew profile, and the active one
+      responses:
+        "200":
+          description: The profiles
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Profiles" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Profiles]
+      operationId: selectProfile
+      summary: Select a profile to be the active one
+      description: The next shot brews with the profile's recipe; the UI switches to the profile's mode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProfileSelection" }
+            examples:
+              select: { value: { active: "1/2/3" } }
+      responses:
+        "200":
+          description: Success, every profile with the new one active
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Profiles" }
+        "400": { description: "No JSON body, or `active` missing or not a string" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: "No profile with that ID, or the ID is not of the form `roaster/coffee/profile`" }
+        "409": { description: The machine is busy (brewing, cleaning, steaming, ...) }
+
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: The machine's API token, from Settings -> System -> API Token
+
+  responses:
+    Unauthorized:
+      description: "No `Authorization: Bearer <token>` header, or the wrong token"
+
+  schemas:
+    Status:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          description: |
+            - `sleeping`: asleep (standby), whatever else holds
+            - `starting`: the backend is starting up
+            - `idle`: awake and ready
+            - `circulating`: heating the brew path ahead of a shot
+            - `brewing`, `cleaning`, `hotwater`, `steaming`: running that program
+            - `cooling`: cooling down after steam
+            - `flushing`: the system flush (after start or a refill)
+            - `water_empty`: the water tank is empty
+            - `water_full`: refilled, waiting for the user's confirmation
+            - `preheating`: the screen is locked, heating up for the selected recipe
+            - `preheated`: the screen is locked, at temperature
+            - `panic`: a fault stopped the machine; it needs a restart
+            - `shutting_down`: shutting down
+            - `service`: in service mode
+          enum: [sleeping, starting, idle, circulating, brewing, cleaning, hotwater, steaming, cooling, flushing, water_empty, water_full, preheating, preheated, panic, shutting_down, service]
+    ActionRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [preheat, sleep] }
+    ProfileSelection:
+      type: object
+      required: [active]
+      properties:
+        active: { $ref: "#/components/schemas/ProfileId" }
+    Profiles:
+      type: object
+      required: [active, profiles]
+      properties:
+        active:
+          description: The active profile; null when none is
+          oneOf:
+            - $ref: "#/components/schemas/ProfileId"
+            - type: "null"
+        profiles:
+          type: array
+          items: { $ref: "#/components/schemas/Profile" }
+      examples:
+        - active: "1/2/3"
+          profiles:
+            - { id: "1/2/3", name: Classic, coffee: Fazenda Santa Ines, roaster: Kaffeerösterei, mode: expert }
+    Profile:
+      type: object
+      required: [id, name, coffee, roaster, mode]
+      properties:
+        id: { $ref: "#/components/schemas/ProfileId" }
+        name: { type: string }
+        coffee: { type: string, description: The coffee it brews }
+        roaster: { type: string, description: The coffee's roaster }
+        mode: { type: string, enum: [explorer, expert, extreme], description: The UI mode it belongs to }
+    ProfileId:
+      type: string
+      description: "`roaster/coffee/profile`, the three diary IDs"
+      pattern: "^[0-9]+/[0-9]+/[0-9]+$"
+      examples: ["1/2/3"]
