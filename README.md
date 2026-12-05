@@ -24,4 +24,6 @@ async def main():
 asyncio.run(main())
 ```
 
+See a full example [here](scripts/example.py). Run as `MARO_TOKEN=<token> uv run python scripts/example.py <host>`
+
 Regenerate from the API: run `uv run python scripts/generate.py`
