@@ -1,0 +1,148 @@
+"""Write src/maro_api/models.py and _operations.py from spec/openapi.yaml."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = ROOT / "spec" / "openapi.yaml"
+PACKAGE = ROOT / "src" / "maro_api"
+TEMPLATES = Path(__file__).resolve().parent / "templates"
+HEADER = '"""Models of the MARO REST API, generated from spec/openapi.yaml."""'
+# frozen dataclasses and enums with the spec's docs, the enum members in capitals
+OPTIONS = (
+    "--input-file-type=openapi",
+    "--output-model-type=dataclasses.dataclass",
+    '--dataclass-arguments={"frozen": true, "slots": true}',
+    "--target-python-version=3.13",
+    "--use-union-operator",
+    "--use-standard-collections",
+    "--use-schema-description",
+    "--use-field-description",
+    "--capitalise-enum-members",
+    "--disable-timestamp",
+    "--no-formatters",
+)
+SCALARS = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
+
+
+def _ref(schema: dict[str, Any]) -> str:
+    return str(schema["$ref"]).rsplit("/", 1)[1]
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _doc(text: str) -> str:
+    text = text.strip().split("\n\n")[0].replace("\n", " ")
+    return text if text.endswith(".") else f"{text}."
+
+
+def _operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The endpoints with their parameters, answer and errors."""
+    schemas = spec["components"]["schemas"]
+    ops = []
+    for path, item in spec["paths"].items():
+        for method, op in item.items():
+            ok = op["responses"]["200"]["content"]
+            params = []
+            if body := op.get("requestBody"):
+                model = schemas[_ref(body["content"]["application/json"]["schema"])]
+                for name, prop in model["properties"].items():
+                    params.append(
+                        (name, _ref(prop) if "$ref" in prop else SCALARS[prop["type"]])
+                    )
+            ops.append(
+                {
+                    "name": _snake(op["operationId"]),
+                    "doc": _doc(op["summary"]),
+                    "method": method.upper(),
+                    "path": path,
+                    "params": params,
+                    "returns": _ref(ok["application/json"]["schema"]),
+                    "errors": sorted(
+                        int(code) for code in op["responses"] if code.startswith("4")
+                    ),
+                }
+            )
+    return ops
+
+
+def _models(spec: dict[str, Any]) -> str:
+    """Dataclasses and enums from datamodel-code-generator."""
+    trimmed = {**spec, "paths": {}}
+    with tempfile.TemporaryDirectory() as tmp:
+        source, output = Path(tmp, "openapi.yaml"), Path(tmp, "models.py")
+        source.write_text(yaml.safe_dump(trimmed, sort_keys=False, allow_unicode=True))
+        command = [sys.executable, "-m", "datamodel_code_generator", *OPTIONS]
+        command += ["--input", str(source), "--output", str(output)]
+        command += ["--custom-file-header", HEADER]
+        subprocess.run(command, check=True, capture_output=True)
+        models = output.read_text()
+    return models.replace(
+        "from enum import StrEnum", "from ._enum import OpenStrEnum"
+    ).replace("(StrEnum)", "(OpenStrEnum)")
+
+
+def render() -> dict[Path, str]:
+    """Return the generated modules by their path."""
+    spec = yaml.safe_load(SPEC.read_text())
+    ops = _operations(spec)
+    models = {op["returns"] for op in ops}
+    models |= {
+        kind for op in ops for _, kind in op["params"] if kind not in SCALARS.values()
+    }
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(TEMPLATES),
+        keep_trailing_newline=True,
+        trim_blocks=True,
+        lstrip_blocks=True,
+        undefined=jinja2.StrictUndefined,
+    )
+    operations = env.get_template("operations.py.j2").render(
+        ops=ops, models=sorted(models)
+    )
+    sources = {
+        PACKAGE / "models.py": _models(spec),
+        PACKAGE / "_operations.py": operations,
+    }
+    return {path: _format(path, source) for path, source in sources.items()}
+
+
+def _format(path: Path, source: str) -> str:
+    for command in (["check", "--select", "I,F401", "--fix", "--quiet"], ["format"]):
+        source = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ruff",
+                *command,
+                "--stdin-filename",
+                str(path),
+                "-",
+            ],
+            input=source,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=ROOT,
+        ).stdout
+    return source
+
+
+def main() -> None:
+    for path, source in render().items():
+        path.write_text(source)
+
+
+if __name__ == "__main__":
+    main()

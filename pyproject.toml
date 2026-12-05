@@ -31,7 +31,7 @@ Source = "https://github.com/MARO-COFFEE/maro-python-api"
 Issues = "https://github.com/MARO-COFFEE/maro-python-api/issues"
 
 [dependency-groups]
-generate = ["jinja2>=3.1", "pyyaml>=6"]
+generate = ["datamodel-code-generator>=0.108", "jinja2>=3.1", "pyyaml>=6", "ruff>=0.17"]
 dev = [
   { include-group = "generate" },
   "mypy>=2.4",

@@ -23,3 +23,5 @@ async def main():
 
 asyncio.run(main())
 ```
+
+Regenerate from the API: run `uv run python scripts/generate.py`
