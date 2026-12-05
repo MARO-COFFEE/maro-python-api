@@ -1,6 +1,7 @@
 """Async client for the local REST API of MARO espresso machines."""
 
 from .certificate_info import FINGERPRINT, CertificateInfo, certificate_info
+from .client import MaroClient, async_fetch_certificate
 from .exceptions import (
     MaroAuthError,
     MaroBadRequestError,
@@ -22,6 +23,7 @@ __all__ = [
     "MaroBadRequestError",
     "MaroBusyError",
     "MaroCertificateError",
+    "MaroClient",
     "MaroConnectionError",
     "MaroError",
     "MaroNotFoundError",
@@ -33,5 +35,6 @@ __all__ = [
     "Profiles",
     "Status",
     "Status1",
+    "async_fetch_certificate",
     "certificate_info",
 ]
