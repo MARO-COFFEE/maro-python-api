@@ -1,7 +1,7 @@
-openapi: 3.1.0
+openapi: 3.2.0
 info:
   title: MARO REST API
-  version: "1"
+  version: "v1"
   description: |
     Check the machine's status, wake it up or put it to sleep, pick the brew profile. That's it.
 
@@ -9,10 +9,24 @@ info:
 
     **HTTPS only:** port 443, TLS 1.3.
 
+    Common Name: `MARO Root CA`\
+    ECDSA P-384, signed with SHA-384\
+    Fingerprint: `51:0F:C8:5E:B6:AB:CD:26:D7:13:EA:D3:83:91:06:65:BA:75:8B:8C:43:C5:C1:28:BC:6F:A8:D5:2E:2A:58:C6`
+
+    Common Name: `MARO Model 1 REST API`\
+    ECDSA P-384, signed with SHA-384\
+    Fingerprint: `65:7B:DD:8D:FC:77:53:1A:E9:A4:9C:7D:C5:AC:60:1F:F2:02:36:31:64:85:E9:83:3E:72:46:15:87:A6:42:2E`
+
+    The API certificate is subject to change without notice. Therefore **only** the MARO Root CA certificate which signs it
+    should be ultimately trusted.
+
+    **Versioning:** Latest version is `/api/v1`. Previously unversioned ones `/api/status`, `/api/action` and
+    `/api/profiles` redirect with `308`.
+
     **Errors** are passed via the status code: `400` bad body, `401` bad token, `404` unknown path,
     `405` wrong method, `409` machine busy.
 
-    **Limitations:** Actions and profile changes need the machine idle; asleep, locked and preheating count.
+    **Limitations:** Actions and profile changes need the machine idle, with asleep, locked and preheating counting as idle.
 
 servers:
   - url: /
@@ -27,13 +41,28 @@ security:
   - token: []
 
 tags:
+  - name: Machine
   - name: Status
   - name: Actions
   - name: Profiles
     description: Brew profiles of the diary, each of a coffee of a roaster
+  - name: Moved
 
 paths:
-  /api/status:
+  /api/v1/info:
+    get:
+      tags: [Machine]
+      operationId: getInfo
+      summary: Which machine this is
+      responses:
+        "200":
+          description: The machine
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/status:
     get:
       tags: [Status]
       operationId: getStatus
@@ -45,16 +74,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
               examples:
-                idle: { value: { status: idle } }
+                idle: { value: { status: idle, update: null } }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
-  /api/action:
+  /api/v1/action:
     post:
       tags: [Actions]
       operationId: postAction
       summary: Wake the machine or send it to sleep
       description: |
-        - `preheat` wakes the machine from sleep, and it heats up; the screen stays locked, so the status reads
+        - `preheat` wakes the machine from sleep, and it heats up. The screen stays locked, so the status reads
           `preheating`, then `preheated`. Already awake, locked or not: nothing to do, `200`.
         - `sleep` sends the idle machine to sleep and switches the display off. Already asleep: `200`.
       requestBody:
@@ -73,9 +102,9 @@ paths:
               schema: { $ref: "#/components/schemas/Status" }
         "400": { description: "No JSON body, or `action` missing or not one of preheat, sleep" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "409": { description: The machine is busy (brewing, cleaning, steaming, ...) }
+        "409": { description: "The machine is busy (brewing, cleaning, steaming, ...)" }
 
-  /api/profiles:
+  /api/v1/profiles:
     get:
       tags: [Profiles]
       operationId: getProfiles
@@ -91,7 +120,7 @@ paths:
       tags: [Profiles]
       operationId: selectProfile
       summary: Select a profile to be the active one
-      description: The next shot brews with the profile's recipe; the UI switches to the profile's mode.
+      description: The next shot brews with the profile's recipe, and the UI switches to the profile's mode.
       requestBody:
         required: true
         content:
@@ -108,7 +137,39 @@ paths:
         "400": { description: "No JSON body, or `active` missing or not a string" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: "No profile with that ID, or the ID is not of the form `roaster/coffee/profile`" }
-        "409": { description: The machine is busy (brewing, cleaning, steaming, ...) }
+        "409": { description: "The machine is busy (brewing, cleaning, steaming, ...)" }
+
+  /api/status:
+    get:
+      tags: [Moved]
+      deprecated: true
+      summary: Moved to /api/v1/status
+      security: []
+      responses:
+        "308": { $ref: "#/components/responses/Moved" }
+  /api/action:
+    post:
+      tags: [Moved]
+      deprecated: true
+      summary: Moved to /api/v1/action
+      security: []
+      responses:
+        "308": { $ref: "#/components/responses/Moved" }
+  /api/profiles:
+    get:
+      tags: [Moved]
+      deprecated: true
+      summary: Moved to /api/v1/profiles
+      security: []
+      responses:
+        "308": { $ref: "#/components/responses/Moved" }
+    post:
+      tags: [Moved]
+      deprecated: true
+      summary: Moved to /api/v1/profiles
+      security: []
+      responses:
+        "308": { $ref: "#/components/responses/Moved" }
 
 components:
   securitySchemes:
@@ -118,48 +179,93 @@ components:
       description: The machine's API token, from Settings -> System -> API Token
 
   responses:
+    Moved:
+      description: The same path under `/api/v1`, in `Location`
+      headers:
+        Location: { schema: { type: string }, example: /api/v1/status }
     Unauthorized:
       description: "No `Authorization: Bearer <token>` header, or the wrong token"
 
   schemas:
-    Status:
+    Info:
+      description: Which machine this is
       type: object
-      required: [status]
+      required: [id, model, app_version, os_version, api_version]
       properties:
-        status:
-          type: string
-          description: |
-            - `sleeping`: asleep (standby), whatever else holds
-            - `starting`: the backend is starting up
-            - `idle`: awake and ready
-            - `circulating`: heating the brew path ahead of a shot
-            - `brewing`, `cleaning`, `hotwater`, `steaming`: running that program
-            - `cooling`: cooling down after steam
-            - `flushing`: the system flush (after start or a refill)
-            - `water_empty`: the water tank is empty
-            - `water_full`: refilled, waiting for the user's confirmation
-            - `preheating`: the screen is locked, heating up for the selected recipe
-            - `preheated`: the screen is locked, at temperature
-            - `panic`: a fault stopped the machine; it needs a restart
-            - `shutting_down`: shutting down
-            - `service`: in service mode
-          enum: [sleeping, starting, idle, circulating, brewing, cleaning, hotwater, steaming, cooling, flushing, water_empty, water_full, preheating, preheated, panic, shutting_down, service]
+        id: { type: string, description: "The machine's ID, also its mDNS service's name (`_maro._tcp`)" }
+        model: { $ref: "#/components/schemas/Model" }
+        app_version: { type: string, description: Empty until the backend reported it }
+        os_version: { type: string, description: Empty until the backend reported it }
+        api_version: { type: integer, minimum: 1, description: "The newest API version the machine serves: `1` for `/api/v1`" }
+      examples:
+        - { id: MM1-EG-0-0001, model: mm1, app_version: v2.3.0, os_version: v2.3.0, api_version: 1 }
+    Status:
+      description: What the machine is doing
+      type: object
+      required: [status, update]
+      properties:
+        status: { $ref: "#/components/schemas/MachineStatus" }
+        update:
+          description: A newer app or OS version on its way in, or null without one
+          oneOf:
+            - $ref: "#/components/schemas/UpdateState"
+            - type: "null"
+    MachineStatus:
+      type: string
+      description: |
+        What the machine is doing.
+
+        - `sleeping`: asleep (standby), whatever else holds
+        - `starting`: the backend is starting up
+        - `idle`: awake and ready
+        - `circulating`: heating the brew path ahead of a shot
+        - `brewing`, `cleaning`, `hotwater`, `steaming`: running that program
+        - `cooling`: cooling down after steam
+        - `flushing`: the system flush (after start or a refill)
+        - `water_empty`: the water tank is empty
+        - `water_full`: refilled, waiting for the user's confirmation
+        - `preheating`: the screen is locked, heating up for the selected recipe
+        - `preheated`: the screen is locked, at temperature
+        - `panic`: a fault stopped the machine, which needs a restart
+        - `shutting_down`: shutting down
+        - `service`: in service mode
+      enum: [sleeping, starting, idle, circulating, brewing, cleaning, hotwater, steaming, cooling, flushing, water_empty, water_full, preheating, preheated, panic, shutting_down, service]
+    UpdateState:
+      type: string
+      description: |
+        Where a newer version is.
+
+        - `downloading`: found, and being downloaded
+        - `ready`: downloaded, and installed once the user agrees on the machine
+        - `installing`: being installed, and the app or the machine restarts with it
+      enum: [downloading, ready, installing]
+    Model:
+      type: string
+      description: "The machine's model: `mm1`, Model 1"
+      enum: [mm1]
     ActionRequest:
+      description: What to do
       type: object
       required: [action]
       properties:
-        action: { type: string, enum: [preheat, sleep] }
+        action: { $ref: "#/components/schemas/Action" }
+    Action:
+      type: string
+      description: "`preheat`: wake the machine, which heats up. `sleep`: send it to sleep"
+      enum: [preheat, sleep]
     ProfileSelection:
+      description: The profile to make the active one
       type: object
       required: [active]
       properties:
         active: { $ref: "#/components/schemas/ProfileId" }
     Profiles:
+      description: Every brew profile, and the active one
       type: object
       required: [active, profiles]
       properties:
         active:
-          description: The active profile; null when none is
+          description: The active profile, or null when none is
           oneOf:
             - $ref: "#/components/schemas/ProfileId"
             - type: "null"
@@ -171,6 +277,7 @@ components:
           profiles:
             - { id: "1/2/3", name: Classic, coffee: Fazenda Santa Ines, roaster: Kaffeerösterei, mode: expert }
     Profile:
+      description: A brew profile of the diary, of a coffee of a roaster
       type: object
       required: [id, name, coffee, roaster, mode]
       properties:
@@ -178,7 +285,11 @@ components:
         name: { type: string }
         coffee: { type: string, description: The coffee it brews }
         roaster: { type: string, description: The coffee's roaster }
-        mode: { type: string, enum: [explorer, expert, extreme], description: The UI mode it belongs to }
+        mode: { $ref: "#/components/schemas/ProfileMode" }
+    ProfileMode:
+      type: string
+      description: The UI mode a profile belongs to
+      enum: [explorer, expert, extreme]
     ProfileId:
       type: string
       description: "`roaster/coffee/profile`, the three diary IDs"

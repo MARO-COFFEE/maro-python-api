@@ -8,7 +8,7 @@ from typing import Any
 
 from mashumaro.codecs.basic import BasicDecoder
 
-from .models import ProfileId, Profiles, Status
+from .models import Action, Info, ProfileId, Profiles, Status
 
 _decoders: dict[type[Any], BasicDecoder[Any]] = {}
 
@@ -36,20 +36,29 @@ class Operations(ABC):
     ) -> T:
         """Send a request and decode the answer. An error code in errors raises."""
 
+    async def get_info(self) -> Info:
+        """Which machine this is."""
+        return await self._request(
+            "GET",
+            "/api/v1/info",
+            lambda data: decode(Info, data),
+            errors=frozenset([401]),
+        )
+
     async def get_status(self) -> Status:
         """What the machine is doing."""
         return await self._request(
             "GET",
-            "/api/status",
+            "/api/v1/status",
             lambda data: decode(Status, data),
             errors=frozenset([401]),
         )
 
-    async def post_action(self, action: str) -> Status:
+    async def post_action(self, action: Action) -> Status:
         """Wake the machine or send it to sleep."""
         return await self._request(
             "POST",
-            "/api/action",
+            "/api/v1/action",
             lambda data: decode(Status, data),
             errors=frozenset([400, 401, 409]),
             json={
@@ -61,7 +70,7 @@ class Operations(ABC):
         """Every brew profile, and the active one."""
         return await self._request(
             "GET",
-            "/api/profiles",
+            "/api/v1/profiles",
             lambda data: decode(Profiles, data),
             errors=frozenset([401]),
         )
@@ -70,7 +79,7 @@ class Operations(ABC):
         """Select a profile to be the active one."""
         return await self._request(
             "POST",
-            "/api/profiles",
+            "/api/v1/profiles",
             lambda data: decode(Profiles, data),
             errors=frozenset([400, 401, 404, 409]),
             json={

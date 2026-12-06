@@ -48,11 +48,13 @@ def _doc(text: str) -> str:
 
 
 def _operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    """The endpoints with their parameters, answer and errors."""
+    """The endpoints with an operationId. The moved paths have none."""
     schemas = spec["components"]["schemas"]
     ops = []
     for path, item in spec["paths"].items():
         for method, op in item.items():
+            if "operationId" not in op:
+                continue
             ok = op["responses"]["200"]["content"]
             params = []
             if body := op.get("requestBody"):

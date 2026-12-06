@@ -7,6 +7,7 @@ import pytest
 
 from maro_api import (
     Action,
+    MachineStatus,
     MaroAuthError,
     MaroBadRequestError,
     MaroBusyError,
@@ -16,23 +17,35 @@ from maro_api import (
     MaroNotFoundError,
     MaroResponseError,
     MaroUnreachableError,
-    Mode,
-    Status1,
+    Model,
+    ProfileMode,
+    UpdateState,
 )
 
 from .certs import ServerCertificate, create_server_certificate
 from .fake_maro import TOKEN, FakeMaro
 
 
+async def test_get_info(client: MaroClient, maro: FakeMaro) -> None:
+    info = await client.get_info()
+    assert info.id == "MM1-EG-0-0001"
+    assert info.model is Model.MM1
+    assert info.api_version == 1
+    assert maro.requests == [("GET", "/api/v1/info", f"Bearer {TOKEN}")]
+
+
 async def test_get_status(client: MaroClient, maro: FakeMaro) -> None:
     status = await client.get_status()
-    assert status.status is Status1.SLEEPING
-    assert maro.requests == [("GET", "/api/status", f"Bearer {TOKEN}")]
+    assert status.status is MachineStatus.SLEEPING
+    assert status.update is None
+
+    maro.update = "ready"
+    assert (await client.get_status()).update is UpdateState.READY
 
 
 async def test_post_action(client: MaroClient, maro: FakeMaro) -> None:
     status = await client.post_action(Action.PREHEAT)
-    assert status.status is Status1.PREHEATING
+    assert status.status is MachineStatus.PREHEATING
     assert maro.status == "preheating"
 
 
@@ -40,7 +53,7 @@ async def test_get_profiles(client: MaroClient) -> None:
     profiles = await client.get_profiles()
     assert profiles.active == "1/2/3"
     assert [p.id for p in profiles.profiles] == ["1/2/3", "1/4/5"]
-    assert profiles.profiles[1].mode is Mode.EXTREME
+    assert profiles.profiles[1].mode is ProfileMode.EXTREME
     assert profiles.profiles[0].roaster == "Kaffeerösterei"
 
 
@@ -59,8 +72,8 @@ async def test_unknown_status_is_kept(client: MaroClient, maro: FakeMaro) -> Non
     maro.status = "descaling"
     status = await client.get_status()
     assert status.status == "descaling"
-    assert isinstance(status.status, Status1)
-    assert status.status not in list(Status1)
+    assert isinstance(status.status, MachineStatus)
+    assert status.status not in list(MachineStatus)
 
 
 async def test_wrong_token(maro: FakeMaro, certificate: ServerCertificate) -> None:
@@ -87,7 +100,7 @@ async def test_profile_not_found(client: MaroClient) -> None:
 
 async def test_bad_request(client: MaroClient) -> None:
     with pytest.raises(MaroBadRequestError):
-        await client.post_action("descale")
+        await client.post_action("descale")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -97,16 +110,34 @@ async def test_bad_request(client: MaroClient) -> None:
 async def test_undocumented_status(
     client: MaroClient, maro: FakeMaro, status: int, error: type[Exception]
 ) -> None:
-    maro.answers["/api/status"] = (status, "nope")
+    maro.answers["/api/v1/info"] = (status, "nope")
     with pytest.raises(error) as err:
-        await client.get_status()
+        await client.get_info()
     assert type(err.value) is MaroResponseError
     assert err.value.status == status
 
 
+async def test_redirect_is_not_followed(client: MaroClient, maro: FakeMaro) -> None:
+    maro.answers.clear()
+    async with aiohttp.ClientSession() as session:
+        legacy = MaroClient(
+            "127.0.0.1",
+            TOKEN,
+            session=session,
+            fingerprint=client.fingerprint,
+            port=maro.port,
+        )
+        with pytest.raises(MaroResponseError) as err:
+            await legacy._request(
+                "GET", "/api/status", lambda data: data, errors=frozenset({401})
+            )
+    assert err.value.status == 308
+    assert [path for _, path, _ in maro.requests] == ["/api/status"]
+
+
 @pytest.mark.parametrize("body", ["not json", '{"status": 5}', "{}"])
 async def test_invalid_answer(client: MaroClient, maro: FakeMaro, body: str) -> None:
-    maro.answers["/api/status"] = (200, body)
+    maro.answers["/api/v1/status"] = (200, body)
     with pytest.raises(MaroConnectionError):
         await client.get_status()
 

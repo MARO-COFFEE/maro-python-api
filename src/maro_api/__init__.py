@@ -13,12 +13,25 @@ from .exceptions import (
     MaroResponseError,
     MaroUnreachableError,
 )
-from .models import Action, Mode, Profile, ProfileId, Profiles, Status, Status1
+from .models import (
+    Action,
+    Info,
+    MachineStatus,
+    Model,
+    Profile,
+    ProfileId,
+    ProfileMode,
+    Profiles,
+    Status,
+    UpdateState,
+)
 
 __all__ = [
     "FINGERPRINT",
     "Action",
     "CertificateInfo",
+    "Info",
+    "MachineStatus",
     "MaroAuthError",
     "MaroBadRequestError",
     "MaroBusyError",
@@ -29,12 +42,13 @@ __all__ = [
     "MaroNotFoundError",
     "MaroResponseError",
     "MaroUnreachableError",
-    "Mode",
+    "Model",
     "Profile",
     "ProfileId",
+    "ProfileMode",
     "Profiles",
     "Status",
-    "Status1",
+    "UpdateState",
     "async_fetch_certificate",
     "certificate_info",
 ]

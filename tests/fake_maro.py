@@ -20,6 +20,7 @@ from .certs import ServerCertificate
 
 TOKEN = "secret-token"
 READY = {"idle", "sleeping", "preheating", "preheated"}
+MOVED = ("/api/status", "/api/action", "/api/profiles")
 
 
 def server_ssl_context(certificate: ServerCertificate) -> ssl.SSLContext:
@@ -59,6 +60,7 @@ class FakeMaro:
     certificate: ServerCertificate
     ssl_context: ssl.SSLContext
     status: str = "sleeping"
+    update: str | None = None
     active: str | None = "1/2/3"
     profiles: list[dict[str, Any]] = field(
         default_factory=lambda: [
@@ -88,10 +90,13 @@ class FakeMaro:
         """Start serving on a free port of 127.0.0.1."""
         _ignore_rejected_handshakes(asyncio.get_running_loop())
         app = web.Application(middlewares=[self._auth])
-        app.router.add_get("/api/status", self._get_status)
-        app.router.add_post("/api/action", self._post_action)
-        app.router.add_get("/api/profiles", self._get_profiles)
-        app.router.add_post("/api/profiles", self._post_profiles)
+        app.router.add_get("/api/v1/info", self._get_info)
+        app.router.add_get("/api/v1/status", self._get_status)
+        app.router.add_post("/api/v1/action", self._post_action)
+        app.router.add_get("/api/v1/profiles", self._get_profiles)
+        app.router.add_post("/api/v1/profiles", self._post_profiles)
+        for path in MOVED:
+            app.router.add_route("*", path, self._moved)
 
         self._runner = web.AppRunner(app, shutdown_timeout=0.1)
         await self._runner.setup()
@@ -107,8 +112,8 @@ class FakeMaro:
             await self._runner.cleanup()
             self._runner = None
 
-    def _status_body(self) -> dict[str, str]:
-        return {"status": self.status}
+    def _status_body(self) -> dict[str, str | None]:
+        return {"status": self.status, "update": self.update}
 
     @web.middleware
     async def _auth(self, request: web.Request, handler: Handler) -> web.StreamResponse:
@@ -118,12 +123,28 @@ class FakeMaro:
         if request.path in self.answers:
             status, body = self.answers[request.path]
             return web.Response(status=status, text=body, content_type="text/plain")
+        if request.path in MOVED:
+            return await handler(request)
         if request.headers.get("Authorization") != f"Bearer {TOKEN}":
             raise web.HTTPUnauthorized
         return await handler(request)
 
+    async def _moved(self, request: web.Request) -> web.Response:
+        raise web.HTTPPermanentRedirect(request.path.replace("/api/", "/api/v1/", 1))
+
     def _profiles_body(self) -> dict[str, Any]:
         return {"active": self.active, "profiles": self.profiles}
+
+    async def _get_info(self, request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "id": "MM1-EG-0-0001",
+                "model": "mm1",
+                "app_version": "v2.3.0",
+                "os_version": "v2.3.0",
+                "api_version": 1,
+            }
+        )
 
     async def _get_status(self, request: web.Request) -> web.Response:
         return web.json_response(self._status_body())
