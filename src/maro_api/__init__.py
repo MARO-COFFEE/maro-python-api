@@ -3,6 +3,7 @@
 from ._operations import Event, ProfilesEvent, StatusEvent
 from .certificate_info import FINGERPRINT, CertificateInfo, certificate_info
 from .client import Connected, Disconnected, MaroClient, async_fetch_certificate
+from .discovery import SERVICE_TYPE, DiscoveredMachine, async_discover, parse_service
 from .exceptions import (
     MaroAuthError,
     MaroBadRequestError,
@@ -29,10 +30,12 @@ from .models import (
 
 __all__ = [
     "FINGERPRINT",
+    "SERVICE_TYPE",
     "Action",
     "CertificateInfo",
     "Connected",
     "Disconnected",
+    "DiscoveredMachine",
     "Event",
     "Info",
     "MachineStatus",
@@ -55,6 +58,8 @@ __all__ = [
     "Status",
     "StatusEvent",
     "UpdateState",
+    "async_discover",
     "async_fetch_certificate",
     "certificate_info",
+    "parse_service",
 ]
