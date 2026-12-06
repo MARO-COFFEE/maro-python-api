@@ -7,6 +7,7 @@ https://github.com/Zaunei/hass_integration_maro_community
 from __future__ import annotations
 
 import asyncio
+import json
 import ssl
 import tempfile
 from dataclasses import dataclass, field
@@ -84,6 +85,8 @@ class FakeMaro:
     # Overrides the answer of a path: (status, body).
     answers: dict[str, tuple[int, str]] = field(default_factory=dict)
     port: int = 0
+    streams_opened: int = 0
+    _streams: list[asyncio.Queue[bytes | None]] = field(default_factory=list)
     _runner: web.AppRunner | None = None
 
     async def start(self) -> None:
@@ -92,6 +95,7 @@ class FakeMaro:
         app = web.Application(middlewares=[self._auth])
         app.router.add_get("/api/v1/info", self._get_info)
         app.router.add_get("/api/v1/status", self._get_status)
+        app.router.add_get("/api/v1/events", self._get_events)
         app.router.add_post("/api/v1/action", self._post_action)
         app.router.add_get("/api/v1/profiles", self._get_profiles)
         app.router.add_post("/api/v1/profiles", self._post_profiles)
@@ -107,13 +111,29 @@ class FakeMaro:
         self.port = self._runner.addresses[0][1]
 
     async def stop(self) -> None:
-        """Stop serving."""
+        """Stop serving, ending every stream."""
+        self.close_streams()
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
 
+    def send(self, raw: bytes) -> None:
+        """Write raw bytes to every open stream."""
+        for queue in self._streams:
+            queue.put_nowait(raw)
+
+    def push_status(self, status: str) -> None:
+        """Change the status and tell every stream."""
+        self.status = status
+        self.send(_event("status", self._status_body()))
+
     def _status_body(self) -> dict[str, str | None]:
         return {"status": self.status, "update": self.update}
+
+    def close_streams(self) -> None:
+        """End every open stream, as when the machine evicts them."""
+        for queue in self._streams:
+            queue.put_nowait(None)
 
     @web.middleware
     async def _auth(self, request: web.Request, handler: Handler) -> web.StreamResponse:
@@ -149,6 +169,21 @@ class FakeMaro:
     async def _get_status(self, request: web.Request) -> web.Response:
         return web.json_response(self._status_body())
 
+    async def _get_events(self, request: web.Request) -> web.StreamResponse:
+        self.streams_opened += 1
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        queue.put_nowait(_event("status", self._status_body()))
+        queue.put_nowait(_event("profiles", self._profiles_body()))
+        self._streams.append(queue)
+        try:
+            while (raw := await queue.get()) is not None:
+                await response.write(raw)
+        finally:
+            self._streams.remove(queue)
+        return response
+
     async def _post_action(self, request: web.Request) -> web.Response:
         body = await request.json()
         if body.get("action") not in ("preheat", "sleep"):
@@ -174,3 +209,7 @@ class FakeMaro:
             raise web.HTTPNotFound
         self.active = body["active"]
         return web.json_response(self._profiles_body())
+
+
+def _event(name: str, data: dict[str, Any]) -> bytes:
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n".encode()

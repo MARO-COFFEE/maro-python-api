@@ -20,6 +20,9 @@ async def main():
         print(await machine.get_status())
         await machine.post_action(Action.PREHEAT)
 
+        async for event in machine.listen():
+            print(event)
+
 
 asyncio.run(main())
 ```

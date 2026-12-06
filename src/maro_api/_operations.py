@@ -1,10 +1,12 @@
-"""Endpoints of the MARO REST API, generated from spec/openapi.yaml."""
+"""Events and endpoints of the MARO REST API, generated from spec/openapi.yaml."""
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
-from collections.abc import Callable
-from typing import Any
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from typing import Any, ClassVar
 
 from mashumaro.codecs.basic import BasicDecoder
 
@@ -21,6 +23,34 @@ def decode[T](model: type[T], data: Any) -> T:
     return decoded
 
 
+@dataclass(frozen=True, slots=True)
+class StatusEvent:
+    """The status, at connect and each time it changes."""
+
+    EVENT: ClassVar[str] = "status"
+    data: Status
+
+
+@dataclass(frozen=True, slots=True)
+class ProfilesEvent:
+    """The profiles, at connect and each time they change."""
+
+    EVENT: ClassVar[str] = "profiles"
+    data: Profiles
+
+
+type Event = StatusEvent | ProfilesEvent
+
+
+def decode_event(event: str, data: str) -> Event | None:
+    """Decode an event of the stream, or None for one this version does not know."""
+    if event == StatusEvent.EVENT:
+        return StatusEvent(decode(Status, json.loads(data)))
+    if event == ProfilesEvent.EVENT:
+        return ProfilesEvent(decode(Profiles, json.loads(data)))
+    return None
+
+
 class Operations(ABC):
     """The endpoints, whose requests a subclass sends."""
 
@@ -35,6 +65,16 @@ class Operations(ABC):
         json: dict[str, Any] | None = None,
     ) -> T:
         """Send a request and decode the answer. An error code in errors raises."""
+
+    @abstractmethod
+    def _stream(
+        self,
+        path: str,
+        decode: Callable[[str, str], Event | None],
+        *,
+        errors: frozenset[int],
+    ) -> AsyncIterator[Event]:
+        """Open an event stream and yield its decoded events."""
 
     async def get_info(self) -> Info:
         """Which machine this is."""
@@ -53,6 +93,10 @@ class Operations(ABC):
             lambda data: decode(Status, data),
             errors=frozenset([401]),
         )
+
+    def get_events(self) -> AsyncIterator[Event]:
+        """The status and the profiles, whenever they change."""
+        return self._stream("/api/v1/events", decode_event, errors=frozenset([401]))
 
     async def post_action(self, action: Action) -> Status:
         """Wake the machine or send it to sleep."""

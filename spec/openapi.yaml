@@ -77,6 +77,34 @@ paths:
                 idle: { value: { status: idle, update: null } }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /api/v1/events:
+    get:
+      tags: [Status]
+      operationId: getEvents
+      summary: The status and the profiles, whenever they change
+      description: |
+        Server-sent events: Current machine state on connect and each time the state changes. A client must be able to
+        handle unknown events. Current status is resent every 60 s as a keep-alive. Max 4 parallel connections.
+      responses:
+        "200":
+          description: The stream
+          content:
+            text/event-stream:
+              itemSchema:
+                oneOf:
+                  - $ref: "#/components/schemas/StatusEvent"
+                  - $ref: "#/components/schemas/ProfilesEvent"
+              example: |
+                event: status
+                data: {"status":"idle","update":null}
+
+                event: profiles
+                data: {"active":"1/2/3","profiles":[{"id":"1/2/3","name":"Classic","coffee":"Fazenda Santa Ines","roaster":"Kaffeerösterei","mode":"expert"}]}
+
+                event: status
+                data: {"status":"preheating","update":"ready"}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/v1/action:
     post:
       tags: [Actions]
@@ -243,6 +271,20 @@ components:
       type: string
       description: "The machine's model: `mm1`, Model 1"
       enum: [mm1]
+    StatusEvent:
+      description: The status, at connect and each time it changes
+      type: object
+      required: [event, data]
+      properties:
+        event: { const: status }
+        data: { type: string, contentMediaType: application/json, contentSchema: { $ref: "#/components/schemas/Status" } }
+    ProfilesEvent:
+      description: The profiles, at connect and each time they change
+      type: object
+      required: [event, data]
+      properties:
+        event: { const: profiles }
+        data: { type: string, contentMediaType: application/json, contentSchema: { $ref: "#/components/schemas/Profiles" } }
     ActionRequest:
       description: What to do
       type: object

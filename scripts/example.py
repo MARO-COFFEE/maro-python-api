@@ -15,6 +15,9 @@ async def main(host: str, token: str) -> None:
         profiles = await client.get_profiles()
         print(f"profiles: {len(profiles.profiles)}, active {profiles.active}")
 
+        async for item in client.listen():
+            print("event:", item)
+
 
 if __name__ == "__main__":
     with contextlib.suppress(KeyboardInterrupt):

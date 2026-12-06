@@ -37,5 +37,6 @@ async def client(
         TOKEN,
         fingerprint=certificate.fingerprint,
         port=maro.port,
+        stream_read_timeout=1.0,
     ) as client:
         yield client

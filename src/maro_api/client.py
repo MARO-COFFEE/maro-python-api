@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import ssl
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Self
 
@@ -11,20 +13,34 @@ import aiohttp
 from mashumaro.exceptions import InvalidFieldValue, MissingField
 from yarl import URL
 
-from ._operations import Operations
+from ._operations import Event, Operations
 from .certificate_info import FINGERPRINT
 from .exceptions import (
     STATUS_ERRORS,
+    MaroAuthError,
     MaroCertificateError,
     MaroConnectionError,
     MaroError,
     MaroResponseError,
     MaroUnreachableError,
 )
+from .sse import EventStreamParser
 
 DEFAULT_PORT = 443
 CERT_HOSTNAME = "maro-api"
 REQUEST_TIMEOUT = 10.0
+KEEP_ALIVE = 60.0
+STREAM_READ_TIMEOUT = 2.5 * KEEP_ALIVE
+
+
+@dataclass(frozen=True, slots=True)
+class Connected:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Disconnected:
+    error: MaroError | None
 
 
 class MaroClient(Operations):
@@ -37,6 +53,7 @@ class MaroClient(Operations):
         fingerprint: str = FINGERPRINT,
         port: int = DEFAULT_PORT,
         request_timeout: float = REQUEST_TIMEOUT,
+        stream_read_timeout: float = STREAM_READ_TIMEOUT,
     ) -> None:
         self.host = host
         self.fingerprint = fingerprint
@@ -46,6 +63,7 @@ class MaroClient(Operations):
         self._owns_session = session is None
         self._base_url = URL.build(scheme="https", host=host, port=port)
         self._request_timeout = request_timeout
+        self._stream_read_timeout = stream_read_timeout
 
     async def __aenter__(self) -> Self:
         return self
@@ -62,6 +80,34 @@ class MaroClient(Operations):
         if self._owns_session and self._session is not None:
             await self._session.close()
             self._session = None
+
+    async def listen(
+        self, *, min_delay: float = 1.0, max_delay: float = 60.0
+    ) -> AsyncIterator[Event | Connected | Disconnected]:
+        connected: bool | None = None
+        failures = 0
+        while True:
+            error: MaroError | None = None
+            try:
+                async for event in self.get_events():
+                    if not connected:
+                        connected, failures = True, 0
+                        yield Connected()
+                    yield event
+            except (MaroAuthError, MaroCertificateError):
+                raise
+            except MaroResponseError as err:
+                if err.status < 500:
+                    raise
+                error = err
+            except MaroError as err:
+                error = err
+            if connected is not False:
+                connected = False
+                yield Disconnected(error)
+            delay = min(max_delay, min_delay * 2**failures)
+            failures += 1
+            await asyncio.sleep(delay * random.uniform(0.5, 1.0))
 
     async def _request[T](
         self,
@@ -84,6 +130,35 @@ class MaroClient(Operations):
             ) as response:
                 _raise_for_status(response, method, path, errors)
                 return decode(await response.json())
+
+    async def _stream(
+        self,
+        path: str,
+        decode: Callable[[str, str], Event | None],
+        *,
+        errors: frozenset[int],
+    ) -> AsyncIterator[Event]:
+        with _translate_errors(f"GET {path}"):
+            async with self._get_session().get(
+                self._base_url.with_path(path),
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Accept": "text/event-stream",
+                },
+                ssl=self._ssl,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(
+                    total=None,
+                    sock_connect=self._request_timeout,
+                    sock_read=self._stream_read_timeout,
+                ),
+            ) as response:
+                _raise_for_status(response, "GET", path, errors)
+                parser = EventStreamParser()
+                async for chunk in response.content.iter_any():
+                    for message in parser.feed(chunk):
+                        if (event := decode(message.event, message.data)) is not None:
+                            yield event
 
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None:

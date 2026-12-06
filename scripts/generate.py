@@ -63,6 +63,7 @@ def _operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
                     params.append(
                         (name, _ref(prop) if "$ref" in prop else SCALARS[prop["type"]])
                     )
+            stream = ok.get("text/event-stream", {}).get("itemSchema")
             ops.append(
                 {
                     "name": _snake(op["operationId"]),
@@ -70,7 +71,10 @@ def _operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
                     "method": method.upper(),
                     "path": path,
                     "params": params,
-                    "returns": _ref(ok["application/json"]["schema"]),
+                    "stream": stream,
+                    "returns": None
+                    if stream
+                    else _ref(ok["application/json"]["schema"]),
                     "errors": sorted(
                         int(code) for code in op["responses"] if code.startswith("4")
                     ),
@@ -79,9 +83,34 @@ def _operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return ops
 
 
-def _models(spec: dict[str, Any]) -> str:
-    """Dataclasses and enums from datamodel-code-generator."""
-    trimmed = {**spec, "paths": {}}
+def _events(spec: dict[str, Any], ops: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The stream's events: their class, name, and the model of their data."""
+    schemas = spec["components"]["schemas"]
+    stream = next(op["stream"] for op in ops if op["stream"])
+    events = []
+    for item in stream["oneOf"]:
+        name = _ref(item)
+        props = schemas[name]["properties"]
+        events.append(
+            {
+                "cls": name,
+                "doc": _doc(schemas[name]["description"]),
+                "event": props["event"]["const"],
+                "data": _ref(props["data"]["contentSchema"]),
+            }
+        )
+    return events
+
+
+def _models(spec: dict[str, Any], events: list[dict[str, str]]) -> str:
+    """Dataclasses and enums from datamodel-code-generator, without the events."""
+    skip = {e["cls"] for e in events}
+    schemas = {k: v for k, v in spec["components"]["schemas"].items() if k not in skip}
+    trimmed = {
+        **spec,
+        "paths": {},
+        "components": {**spec["components"], "schemas": schemas},
+    }
     with tempfile.TemporaryDirectory() as tmp:
         source, output = Path(tmp, "openapi.yaml"), Path(tmp, "models.py")
         source.write_text(yaml.safe_dump(trimmed, sort_keys=False, allow_unicode=True))
@@ -99,7 +128,10 @@ def render() -> dict[Path, str]:
     """Return the generated modules by their path."""
     spec = yaml.safe_load(SPEC.read_text())
     ops = _operations(spec)
-    models = {op["returns"] for op in ops}
+    events = _events(spec, ops)
+    models = {e["data"] for e in events} | {
+        op["returns"] for op in ops if op["returns"]
+    }
     models |= {
         kind for op in ops for _, kind in op["params"] if kind not in SCALARS.values()
     }
@@ -111,10 +143,10 @@ def render() -> dict[Path, str]:
         undefined=jinja2.StrictUndefined,
     )
     operations = env.get_template("operations.py.j2").render(
-        ops=ops, models=sorted(models)
+        ops=ops, events=events, models=sorted(models)
     )
     sources = {
-        PACKAGE / "models.py": _models(spec),
+        PACKAGE / "models.py": _models(spec, events),
         PACKAGE / "_operations.py": operations,
     }
     return {path: _format(path, source) for path, source in sources.items()}

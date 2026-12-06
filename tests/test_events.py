@@ -1,0 +1,184 @@
+"""Tests of the event stream and of listen()'s reconnects."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from maro_api import (
+    Connected,
+    Disconnected,
+    MachineStatus,
+    MaroAuthError,
+    MaroClient,
+    MaroResponseError,
+    MaroUnreachableError,
+    ProfilesEvent,
+    StatusEvent,
+)
+
+from .certs import ServerCertificate
+from .fake_maro import FakeMaro
+
+
+async def _next[T](iterator: AsyncIterator[T]) -> T:
+    return await asyncio.wait_for(anext(iterator), 5)
+
+
+async def test_snapshot_then_changes(client: MaroClient, maro: FakeMaro) -> None:
+    events = client.get_events()
+    first = await _next(events)
+    assert isinstance(first, StatusEvent)
+    assert first.data.status is MachineStatus.SLEEPING
+    second = await _next(events)
+    assert isinstance(second, ProfilesEvent)
+    assert second.data.active == "1/2/3"
+
+    maro.push_status("preheating")
+    third = await _next(events)
+    assert isinstance(third, StatusEvent)
+    assert third.data.status is MachineStatus.PREHEATING
+    await events.aclose()  # type: ignore[attr-defined]
+
+
+async def test_unknown_events_and_comments_skipped(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    events = client.get_events()
+    await _next(events)
+    await _next(events)
+    maro.send(b": a comment\n\nevent: temperature\ndata: {}\n\n")
+    maro.push_status("idle")
+    event = await _next(events)
+    assert isinstance(event, StatusEvent)
+    assert event.data.status is MachineStatus.IDLE
+    await events.aclose()  # type: ignore[attr-defined]
+
+
+async def test_stream_ends_when_machine_closes(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    received = []
+
+    async def read() -> None:
+        async for event in client.get_events():
+            received.append(event)
+            if len(received) == 2:
+                maro.close_streams()
+
+    await asyncio.wait_for(read(), 5)
+    assert len(received) == 2
+
+
+async def test_silence_times_out(client: MaroClient, maro: FakeMaro) -> None:
+    events = client.get_events()
+    await _next(events)
+    await _next(events)
+    # Nothing within the client's 1 s read timeout.
+    with pytest.raises(MaroUnreachableError):
+        await _next(events)
+
+
+async def test_resent_status_keeps_the_stream(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    events = client.get_events()
+    await _next(events)
+    await _next(events)
+    # Resent every 0.4 s, well within the client's 1 s read timeout, for 2 s.
+    for _ in range(5):
+        await asyncio.sleep(0.4)
+        maro.push_status(maro.status)
+        event = await _next(events)
+        assert isinstance(event, StatusEvent)
+        assert event.data.status is MachineStatus.SLEEPING
+    await events.aclose()  # type: ignore[attr-defined]
+
+
+async def test_wrong_token(maro: FakeMaro, certificate: ServerCertificate) -> None:
+    async with MaroClient(
+        "127.0.0.1", "wrong", fingerprint=certificate.fingerprint, port=maro.port
+    ) as client:
+        with pytest.raises(MaroAuthError):
+            await _next(client.get_events())
+
+
+def _listen(client: MaroClient) -> AsyncIterator[Any]:
+    return client.listen(min_delay=0.01, max_delay=0.05)
+
+
+async def test_listen_reconnects(client: MaroClient, maro: FakeMaro) -> None:
+    events = _listen(client)
+    assert isinstance(await _next(events), Connected)
+    assert isinstance(await _next(events), StatusEvent)
+    assert isinstance(await _next(events), ProfilesEvent)
+
+    maro.close_streams()
+    disconnected = await _next(events)
+    assert isinstance(disconnected, Disconnected)
+    assert disconnected.error is None
+    assert isinstance(await _next(events), Connected)
+    assert isinstance(await _next(events), StatusEvent)
+    assert maro.streams_opened == 2
+    await events.aclose()  # type: ignore[attr-defined]
+
+
+async def test_listen_survives_a_switched_off_machine(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    events = _listen(client)
+    await _next(events)
+    await _next(events)
+    await _next(events)
+
+    await maro.stop()
+    disconnected = await _next(events)
+    assert isinstance(disconnected, Disconnected)
+    await asyncio.sleep(0.2)  # several failed attempts, reported once
+
+    await maro.start()
+    assert isinstance(await _next(events), Connected)
+    assert isinstance(await _next(events), StatusEvent)
+    await events.aclose()  # type: ignore[attr-defined]
+
+
+async def test_listen_reports_a_machine_down_from_the_start(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    await maro.stop()
+    events = _listen(client)
+    disconnected = await _next(events)
+    assert isinstance(disconnected, Disconnected)
+    assert isinstance(disconnected.error, MaroUnreachableError)
+    await events.aclose()  # type: ignore[attr-defined]
+
+
+async def test_listen_gives_up_on_a_rejected_token(
+    maro: FakeMaro, certificate: ServerCertificate
+) -> None:
+    async with MaroClient(
+        "127.0.0.1", "wrong", fingerprint=certificate.fingerprint, port=maro.port
+    ) as client:
+        with pytest.raises(MaroAuthError):
+            await _next(_listen(client))
+
+
+async def test_listen_gives_up_without_the_endpoint(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    maro.answers["/api/v1/events"] = (404, "no such path")
+    with pytest.raises(MaroResponseError):
+        await _next(_listen(client))
+
+
+async def test_listen_retries_server_errors(client: MaroClient, maro: FakeMaro) -> None:
+    maro.answers["/api/v1/events"] = (503, "busy")
+    events = _listen(client)
+    disconnected = await _next(events)
+    assert isinstance(disconnected, Disconnected)
+    del maro.answers["/api/v1/events"]
+    assert isinstance(await _next(events), Connected)
+    await events.aclose()  # type: ignore[attr-defined]
