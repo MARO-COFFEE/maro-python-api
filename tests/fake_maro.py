@@ -10,6 +10,8 @@ import asyncio
 import json
 import ssl
 import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,17 @@ def server_ssl_context(certificate: ServerCertificate) -> ssl.SSLContext:
         key.write_text(certificate.key_pem)
         context.load_cert_chain(cert, key)
     return context
+
+
+@asynccontextmanager
+async def serve(certificate: ServerCertificate) -> AsyncIterator[FakeMaro]:
+    """Run a fake machine presenting the given certificate."""
+    fake = FakeMaro(certificate, server_ssl_context(certificate))
+    await fake.start()
+    try:
+        yield fake
+    finally:
+        await fake.stop()
 
 
 def _ignore_rejected_handshakes(loop: asyncio.AbstractEventLoop) -> None:

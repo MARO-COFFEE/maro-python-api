@@ -13,11 +13,23 @@ from cryptography.hazmat.primitives import hashes
 
 from .exceptions import MaroCertificateError
 
-# The SHA-256 fingerprint of the certificate every machine presents.
-FINGERPRINT = (
-    "65:7B:DD:8D:FC:77:53:1A:E9:A4:9C:7D:C5:AC:60:1F:"
-    "F2:02:36:31:64:85:E9:83:3E:72:46:15:87:A6:42:2E"
-)
+# The MARO Root CA every machine's certificate is issued by.
+# https://cloud.maro.coffee/maro-root-ca.crt
+ROOT_CA = """-----BEGIN CERTIFICATE-----
+MIICDTCCAZKgAwIBAgIUSkubkV+uXfPPi83G6ZoebHIF6zEwCgYIKoZIzj0EAwMw
+FzEVMBMGA1UEAwwMTUFSTyBSb290IENBMCAXDTI2MTIwNDE4NTQyOVoYDzIxMjYx
+MjA1MTg1NDI5WjAXMRUwEwYDVQQDDAxNQVJPIFJvb3QgQ0EwdjAQBgcqhkjOPQIB
+BgUrgQQAIgNiAARyIoCBlw3S8e+EHg0oy2WAu8OUdx5ZwqcPLz1JhDZdWD/It+l1
+6x8vEu0K6lshBde9w1ymtvQ1Y2Do9kA2X51e97b/D7HtPpa4zbUffcOJQsY/GgB7
+BNgod7ystx3FNnujgZwwgZkwHwYDVR0jBBgwFoAU4jvVXYGWUjgoJnpbTUfXQ8DX
+ogswEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwMwYDVR0eAQH/
+BCkwJ6AlMAqCCG1hcm8tYXBpMAuCCWxvY2FsaG9zdDAKhwh/AAAB/////zAdBgNV
+HQ4EFgQU4jvVXYGWUjgoJnpbTUfXQ8DXogswCgYIKoZIzj0EAwMDaQAwZgIxAJ6F
+m3+GnHw6u/ICMRdJzY884Lzdb5mgaB8L/qHrG+nmmHSqckW6X3KXiWO+sNJYjAIx
+AP+5BUnVZp0L5nxkuQVZjztRYIW2t2WBObY9VWVK/byUbtueD5afvvZFfVH4CZ3s
+og==
+-----END CERTIFICATE-----
+"""
 
 
 @dataclass(frozen=True, slots=True)

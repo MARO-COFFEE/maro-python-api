@@ -14,7 +14,7 @@ from mashumaro.exceptions import InvalidFieldValue, MissingField
 from yarl import URL
 
 from ._operations import Event, Operations
-from .certificate_info import FINGERPRINT
+from .certificate_info import ROOT_CA
 from .exceptions import (
     STATUS_ERRORS,
     MaroAuthError,
@@ -50,14 +50,14 @@ class MaroClient(Operations):
         token: str,
         *,
         session: aiohttp.ClientSession | None = None,
-        fingerprint: str = FINGERPRINT,
+        ca_cert: str = ROOT_CA,
         port: int = DEFAULT_PORT,
         request_timeout: float = REQUEST_TIMEOUT,
         stream_read_timeout: float = STREAM_READ_TIMEOUT,
     ) -> None:
         self.host = host
-        self.fingerprint = fingerprint
-        self._ssl = aiohttp.Fingerprint(bytes.fromhex(fingerprint.replace(":", "")))
+        self.ca_cert = ca_cert
+        self._ssl = _client_ssl_context(ca_cert)
         self._token = token
         self._session = session
         self._owns_session = session is None
@@ -125,6 +125,7 @@ class MaroClient(Operations):
                 json=json,
                 headers={"Authorization": f"Bearer {self._token}"},
                 ssl=self._ssl,
+                server_hostname=CERT_HOSTNAME,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=self._request_timeout),
             ) as response:
@@ -146,6 +147,7 @@ class MaroClient(Operations):
                     "Accept": "text/event-stream",
                 },
                 ssl=self._ssl,
+                server_hostname=CERT_HOSTNAME,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(
                     total=None,
@@ -183,9 +185,9 @@ def _translate_errors(request: str) -> Iterator[None]:
         yield
     except MaroError:
         raise
-    except aiohttp.ServerFingerprintMismatch as err:
+    except aiohttp.ClientConnectorCertificateError as err:
         raise MaroCertificateError(
-            f"The machine's certificate is not the trusted one: {err.got.hex(':')}"
+            f"The machine's certificate is not trusted: {err.certificate_error}"
         ) from err
     except (aiohttp.ClientSSLError, ssl.SSLError) as err:
         raise MaroConnectionError(f"TLS error during {request}: {err}") from err
@@ -202,6 +204,18 @@ def _translate_errors(request: str) -> Iterator[None]:
         raise MaroUnreachableError(f"Error during {request}: {err}") from err
     except aiohttp.ClientError as err:
         raise MaroConnectionError(f"Error during {request}: {err}") from err
+
+
+def _client_ssl_context(ca_cert: str) -> ssl.SSLContext:
+    """Trust only the given CA, for the name all machines present."""
+    if not ca_cert.strip():
+        raise MaroCertificateError("Invalid CA certificate")
+    try:
+        context = ssl.create_default_context(cadata=ca_cert)
+    except (ssl.SSLError, TypeError) as err:
+        raise MaroCertificateError("Invalid CA certificate") from err
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
 
 
 # Based on the community integration by Zaunei, MIT licensed.

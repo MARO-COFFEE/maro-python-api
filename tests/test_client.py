@@ -1,4 +1,4 @@
-"""Tests of the requests: endpoints, errors, pinning and sessions."""
+"""Tests of the requests: endpoints, errors, certificates and sessions."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from maro_api import (
 )
 
 from .certs import ServerCertificate, create_server_certificate
-from .fake_maro import TOKEN, FakeMaro
+from .fake_maro import TOKEN, FakeMaro, serve
 
 
 async def test_get_info(client: MaroClient, maro: FakeMaro) -> None:
@@ -78,7 +78,7 @@ async def test_unknown_status_is_kept(client: MaroClient, maro: FakeMaro) -> Non
 
 async def test_wrong_token(maro: FakeMaro, certificate: ServerCertificate) -> None:
     async with MaroClient(
-        "127.0.0.1", "wrong", fingerprint=certificate.fingerprint, port=maro.port
+        "127.0.0.1", "wrong", ca_cert=certificate.ca_pem, port=maro.port
     ) as client:
         with pytest.raises(MaroAuthError) as err:
             await client.get_status()
@@ -124,7 +124,7 @@ async def test_redirect_is_not_followed(client: MaroClient, maro: FakeMaro) -> N
             "127.0.0.1",
             TOKEN,
             session=session,
-            fingerprint=client.fingerprint,
+            ca_cert=client.ca_cert,
             port=maro.port,
         )
         with pytest.raises(MaroResponseError) as err:
@@ -145,7 +145,7 @@ async def test_invalid_answer(client: MaroClient, maro: FakeMaro, body: str) -> 
 async def test_other_certificate(maro: FakeMaro) -> None:
     other = create_server_certificate()
     async with MaroClient(
-        "127.0.0.1", TOKEN, fingerprint=other.fingerprint, port=maro.port
+        "127.0.0.1", TOKEN, ca_cert=other.ca_pem, port=maro.port
     ) as client:
         with pytest.raises(MaroCertificateError):
             await client.get_status()
@@ -156,6 +156,35 @@ async def test_builtin_certificate_rejects_fake(maro: FakeMaro) -> None:
     async with MaroClient("127.0.0.1", TOKEN, port=maro.port) as client:
         with pytest.raises(MaroCertificateError):
             await client.get_status()
+
+
+async def test_wrong_hostname_rejected() -> None:
+    # The certificate still names 127.0.0.1, but the client checks for maro-api.
+    wrong_host_cert = create_server_certificate(dns_names=("other.local",))
+    async with serve(wrong_host_cert) as fake:
+        async with MaroClient(
+            "127.0.0.1", TOKEN, ca_cert=wrong_host_cert.ca_pem, port=fake.port
+        ) as client:
+            with pytest.raises(MaroCertificateError):
+                await client.get_status()
+        assert fake.requests == []
+
+
+async def test_expired_certificate_rejected() -> None:
+    expired_cert = create_server_certificate(not_before_days=-10, valid_days=-1)
+    async with serve(expired_cert) as fake:
+        async with MaroClient(
+            "127.0.0.1", TOKEN, ca_cert=expired_cert.ca_pem, port=fake.port
+        ) as client:
+            with pytest.raises(MaroCertificateError):
+                await client.get_status()
+        assert fake.requests == []
+
+
+@pytest.mark.parametrize("ca_cert", ["", "   ", "not a pem", "ä", "\x00"])
+def test_invalid_ca_cert_rejected(ca_cert: str) -> None:
+    with pytest.raises(MaroCertificateError):
+        MaroClient("127.0.0.1", TOKEN, ca_cert=ca_cert)
 
 
 async def test_unreachable(client: MaroClient, maro: FakeMaro) -> None:
@@ -172,7 +201,7 @@ async def test_injected_session_stays_open(
             "127.0.0.1",
             TOKEN,
             session=session,
-            fingerprint=certificate.fingerprint,
+            ca_cert=certificate.ca_pem,
             port=maro.port,
         ) as client:
             await client.get_status()
@@ -182,9 +211,7 @@ async def test_injected_session_stays_open(
 async def test_owned_session_is_closed(
     maro: FakeMaro, certificate: ServerCertificate
 ) -> None:
-    client = MaroClient(
-        "127.0.0.1", TOKEN, fingerprint=certificate.fingerprint, port=maro.port
-    )
+    client = MaroClient("127.0.0.1", TOKEN, ca_cert=certificate.ca_pem, port=maro.port)
     await client.get_status()
     session = client._session
     assert session is not None

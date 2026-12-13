@@ -13,6 +13,7 @@ from maro_api import (
     Disconnected,
     MachineStatus,
     MaroAuthError,
+    MaroCertificateError,
     MaroClient,
     MaroResponseError,
     MaroUnreachableError,
@@ -20,8 +21,8 @@ from maro_api import (
     StatusEvent,
 )
 
-from .certs import ServerCertificate
-from .fake_maro import FakeMaro
+from .certs import ServerCertificate, create_server_certificate
+from .fake_maro import TOKEN, FakeMaro, serve
 
 
 async def _next[T](iterator: AsyncIterator[T]) -> T:
@@ -100,7 +101,7 @@ async def test_resent_status_keeps_the_stream(
 
 async def test_wrong_token(maro: FakeMaro, certificate: ServerCertificate) -> None:
     async with MaroClient(
-        "127.0.0.1", "wrong", fingerprint=certificate.fingerprint, port=maro.port
+        "127.0.0.1", "wrong", ca_cert=certificate.ca_pem, port=maro.port
     ) as client:
         with pytest.raises(MaroAuthError):
             await _next(client.get_events())
@@ -160,10 +161,44 @@ async def test_listen_gives_up_on_a_rejected_token(
     maro: FakeMaro, certificate: ServerCertificate
 ) -> None:
     async with MaroClient(
-        "127.0.0.1", "wrong", fingerprint=certificate.fingerprint, port=maro.port
+        "127.0.0.1", "wrong", ca_cert=certificate.ca_pem, port=maro.port
     ) as client:
         with pytest.raises(MaroAuthError):
             await _next(_listen(client))
+
+
+async def test_listen_gives_up_on_untrusted_certificate(maro: FakeMaro) -> None:
+    other = create_server_certificate()
+    async with MaroClient(
+        "127.0.0.1", TOKEN, ca_cert=other.ca_pem, port=maro.port
+    ) as client:
+        with pytest.raises(MaroCertificateError):
+            await _next(_listen(client))
+
+
+async def test_stream_checks_server_hostname() -> None:
+    # The certificate still names 127.0.0.1, but the client checks for maro-api.
+    wrong_host_cert = create_server_certificate(dns_names=("other.local",))
+    async with (
+        serve(wrong_host_cert) as fake,
+        MaroClient(
+            "127.0.0.1", TOKEN, ca_cert=wrong_host_cert.ca_pem, port=fake.port
+        ) as client,
+    ):
+        with pytest.raises(MaroCertificateError):
+            await _next(client.get_events())
+
+
+async def test_stream_rejects_expired_certificate() -> None:
+    expired_cert = create_server_certificate(not_before_days=-10, valid_days=-1)
+    async with (
+        serve(expired_cert) as fake,
+        MaroClient(
+            "127.0.0.1", TOKEN, ca_cert=expired_cert.ca_pem, port=fake.port
+        ) as client,
+    ):
+        with pytest.raises(MaroCertificateError):
+            await _next(client.get_events())
 
 
 async def test_listen_gives_up_without_the_endpoint(

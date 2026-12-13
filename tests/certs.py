@@ -1,4 +1,4 @@
-"""Certificates mimicking the machine's: a leaf for maro-api of an unsent root.
+"""Certificates mimicking the machine's: a leaf for maro-api of a fresh root.
 
 Based on the community integration by Zaunei, MIT licensed:
 https://github.com/Zaunei/hass_integration_maro_community
@@ -18,16 +18,11 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 @dataclass(frozen=True)
 class ServerCertificate:
-    """A server certificate and its key, PEM encoded."""
+    """A server certificate, its key, and its CA. PEM encoded."""
 
     cert_pem: str
     key_pem: str
-
-    @property
-    def fingerprint(self) -> str:
-        """The SHA-256 fingerprint, as the client pins it."""
-        cert = x509.load_pem_x509_certificate(self.cert_pem.encode())
-        return cert.fingerprint(hashes.SHA256()).hex(":").upper()
+    ca_pem: str
 
 
 def _name(common_name: str) -> x509.Name:
@@ -51,6 +46,20 @@ def create_server_certificate(
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=36500))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
             critical=False,
@@ -109,6 +118,7 @@ def create_server_certificate(
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         ).decode(),
+        ca_pem=ca_cert.public_bytes(serialization.Encoding.PEM).decode(),
     )
 
 
@@ -128,7 +138,3 @@ ByKZDAq8PQIwRlfz++b1otaZwx4iQYZF/ACdXJTnNP4ZxkzZ1291r0V9iYuokrTq
 u86JQpz6kl1u
 -----END CERTIFICATE-----
 """
-REAL_MACHINE_FINGERPRINT = (
-    "65:7B:DD:8D:FC:77:53:1A:E9:A4:9C:7D:C5:AC:60:1F:"
-    "F2:02:36:31:64:85:E9:83:3E:72:46:15:87:A6:42:2E"
-)
