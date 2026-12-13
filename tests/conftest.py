@@ -35,7 +35,7 @@ async def client(
     async with MaroClient(
         "127.0.0.1",
         TOKEN,
-        fingerprint=certificate.fingerprint,
+        ca_cert=certificate.ca_pem,
         port=maro.port,
         stream_read_timeout=1.0,
     ) as client:
