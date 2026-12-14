@@ -9,6 +9,10 @@
 > It is provided "as is", without warranty of any kind.
 > The authors are not liable for any damage to your machine, your home or anything else.
 
+```sh
+uv pip install maro-api
+```
+
 ```python
 import asyncio
 
