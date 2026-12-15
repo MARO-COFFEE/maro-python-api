@@ -211,7 +211,14 @@ def _client_ssl_context(ca_cert: str) -> ssl.SSLContext:
     if not ca_cert.strip():
         raise MaroCertificateError("Invalid CA certificate")
     try:
-        context = ssl.create_default_context(cadata=ca_cert)
+        # Built by hand rather than with create_default_context, which calls
+        # load_verify_locations with positional arguments and triggers Home
+        # Assistant's blocking-call detector even for in-memory cadata. The
+        # flags match create_default_context: partial-chain mode is required
+        # when trusting a machine's leaf certificate directly.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
+        context.load_verify_locations(cadata=ca_cert)
     except (ssl.SSLError, TypeError) as err:
         raise MaroCertificateError("Invalid CA certificate") from err
     context.minimum_version = ssl.TLSVersion.TLSv1_3
