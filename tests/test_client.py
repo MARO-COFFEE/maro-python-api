@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ssl
+
 import aiohttp
 import pytest
 
 from maro_api import (
+    ROOT_CA,
     Action,
     MachineStatus,
     MaroAuthError,
@@ -21,6 +24,7 @@ from maro_api import (
     ProfileMode,
     UpdateState,
 )
+from maro_api.client import _client_ssl_context
 
 from .certs import ServerCertificate, create_server_certificate
 from .fake_maro import TOKEN, FakeMaro, serve
@@ -185,6 +189,36 @@ async def test_expired_certificate_rejected() -> None:
 def test_invalid_ca_cert_rejected(ca_cert: str) -> None:
     with pytest.raises(MaroCertificateError):
         MaroClient("127.0.0.1", TOKEN, ca_cert=ca_cert)
+
+
+def test_ssl_context_matches_default_context() -> None:
+    expected = ssl.create_default_context(cadata=ROOT_CA)
+    expected.minimum_version = ssl.TLSVersion.TLSv1_3
+    actual = _client_ssl_context(ROOT_CA)
+
+    assert actual.minimum_version == ssl.TLSVersion.TLSv1_3
+    for attr in (
+        "protocol",
+        "verify_mode",
+        "check_hostname",
+        "verify_flags",
+        "options",
+        "minimum_version",
+        "maximum_version",
+        "hostname_checks_common_name",
+    ):
+        assert getattr(actual, attr) == getattr(expected, attr), attr
+    assert actual.get_ca_certs() == expected.get_ca_certs()
+
+
+async def test_leaf_certificate_trusted(
+    maro: FakeMaro, certificate: ServerCertificate
+) -> None:
+    async with MaroClient(
+        "127.0.0.1", TOKEN, ca_cert=certificate.cert_pem, port=maro.port
+    ) as client:
+        status = await client.get_status()
+    assert status.status is MachineStatus.SLEEPING
 
 
 async def test_unreachable(client: MaroClient, maro: FakeMaro) -> None:
