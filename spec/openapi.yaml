@@ -74,7 +74,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
               examples:
-                idle: { value: { status: idle, update: null } }
+                idle:
+                  value: { status: idle, update: null, machine: { heater: { cup_tray_target: 45, preheat_percent: null }, active_profile: "1/2/3" } }
+                preheating:
+                  value: { status: preheating, update: null, machine: { heater: { cup_tray_target: 45, preheat_percent: 40 }, active_profile: "1/2/3" } }
+                sleeping:
+                  value: { status: sleeping, update: null, machine: { heater: { cup_tray_target: null, preheat_percent: null }, active_profile: "1/2/3" } }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /api/v1/events:
@@ -96,7 +101,7 @@ paths:
                   - $ref: "#/components/schemas/ProfilesEvent"
               example: |
                 event: status
-                data: {"status":"idle","update":null}
+                data: {"status":"idle","update":null,"machine":{"heater":{"cup_tray_target":45,"preheat_percent":null},"active_profile":"1/2/3"}}
 
                 event: profiles
                 data: {"active":"1/2/3","profiles":[{"id":"1/2/3","name":"Classic","coffee":"Fazenda Santa Ines","roaster":"Kaffeerösterei","mode":"expert"}]}
@@ -109,11 +114,14 @@ paths:
     post:
       tags: [Actions]
       operationId: postAction
-      summary: Wake the machine or send it to sleep
+      summary: Change the machine's state
       description: |
-        - `preheat` wakes the machine from sleep, and it heats up. The screen stays locked, so the status reads
-          `preheating`, then `preheated`. Already awake, locked or not: nothing to do, `200`.
-        - `sleep` sends the idle machine to sleep and switches the display off. Already asleep: `200`.
+        | Action | Data | What it does |
+        |---|---|---|
+        | `preheat` | | Wakes the machine, which heats up. Already awake: nothing to do |
+        | `sleep` | | Sends the idle machine to sleep, display off. Already asleep: nothing to do |
+        | `set_cup_tray` | `temperature` in °C | Sets the cup tray target, 30 and below switch it off. **Will have no effect until the machine is woken up** |
+        | `set_profile` | `profile_id` | Selects the profile, as `POST /api/v1/profiles` does |
       requestBody:
         required: true
         content:
@@ -122,15 +130,19 @@ paths:
             examples:
               preheat: { value: { action: preheat } }
               sleep: { value: { action: sleep } }
+              set_cup_tray: { value: { action: set_cup_tray, data: { temperature: 45 } } }
+              set_cup_tray_off: { value: { action: set_cup_tray, data: { temperature: 0 } } }
+              set_profile: { value: { action: set_profile, data: { profile_id: "1/2/3" } } }
       responses:
         "200":
           description: Success with the current (new) state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
-        "400": { description: "No JSON body, or `action` missing or not one of preheat, sleep" }
+        "400": { description: "No JSON body, `action` missing or implausible parameter" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "409": { description: "The machine is busy (brewing, cleaning, steaming, ...)" }
+        "404": { description: "`set_profile`: no profile with that ID, or the ID is not of the form `roaster/coffee/profile`" }
+        "409": { description: "Action failed because the machine is busy (brewing, cleaning, steaming, ...)" }
 
   /api/v1/profiles:
     get:
@@ -230,13 +242,43 @@ components:
     Status:
       description: What the machine is doing
       type: object
-      required: [status, update]
+      required: [status, update, machine]
       properties:
         status: { $ref: "#/components/schemas/MachineStatus" }
         update:
           description: A newer app or OS version on its way in, or null without one
           oneOf:
             - $ref: "#/components/schemas/UpdateState"
+            - type: "null"
+        machine: { $ref: "#/components/schemas/Machine" }
+      example: { status: idle, update: null, machine: { heater: { cup_tray_target: 45, preheat_percent: null }, active_profile: "1/2/3" } }
+    Machine:
+      description: The machine's state in regards to brewing
+      type: object
+      required: [heater, active_profile]
+      properties:
+        heater: { $ref: "#/components/schemas/Heater" }
+        active_profile:
+          description: The currently selected profile, as in `GET /api/v1/profiles`. `null` without one
+          oneOf:
+            - $ref: "#/components/schemas/ProfileId"
+            - type: "null"
+    Heater:
+      description: The machine's heaters
+      type: object
+      required: [cup_tray_target, preheat_percent]
+      properties:
+        cup_tray_target:
+          description: |
+            Cup tray target temperature in °C, `0` when switched off. `null` while the machine cannot heat it:
+            asleep (Eco Mode), circulating, brewing or steaming.
+          oneOf:
+            - type: number
+            - type: "null"
+        preheat_percent:
+          description: "Preheating progress: `0` to `100`. `null` while it does not heat up"
+          oneOf:
+            - { type: integer, minimum: 0, maximum: 100 }
             - type: "null"
     MachineStatus:
       type: string
@@ -286,15 +328,39 @@ components:
         event: { const: profiles }
         data: { type: string, contentMediaType: application/json, contentSchema: { $ref: "#/components/schemas/Profiles" } }
     ActionRequest:
-      description: What to do
+      description: What to do, and the action's parameters in `data`
       type: object
       required: [action]
       properties:
         action: { $ref: "#/components/schemas/Action" }
+        data:
+          description: The action's payload
+          oneOf:
+            - $ref: "#/components/schemas/CupTraySetting"
+            - $ref: "#/components/schemas/ProfileSetting"
+    CupTraySetting:
+      description: The cup tray's new temperature
+      type: object
+      required: [temperature]
+      properties:
+        temperature:
+          description: In °C, rounded to whole degrees. `30` and below switch it off
+          type: number
+          maximum: 55
+    ProfileSetting:
+      description: The profile to select
+      type: object
+      required: [profile_id]
+      properties:
+        profile_id: { $ref: "#/components/schemas/ProfileId" }
     Action:
       type: string
-      description: "`preheat`: wake the machine, which heats up. `sleep`: send it to sleep"
-      enum: [preheat, sleep]
+      description: |
+        - `preheat`: wake the machine, which heats up
+        - `sleep`: send it to sleep
+        - `set_cup_tray`: set the cup tray to `data.temperature`
+        - `set_profile`: make `data.profile_id` the active profile
+      enum: [preheat, sleep, set_cup_tray, set_profile]
     ProfileSelection:
       description: The profile to make the active one
       type: object
