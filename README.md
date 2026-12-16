@@ -24,6 +24,11 @@ async def main():
         print(await machine.get_status())
         await machine.post_action(Action.PREHEAT)
 
+        profiles = await machine.get_profiles()
+        await machine.select_profile(profiles.profiles[-1].id)
+
+        await machine.post_action(Action.SLEEP)
+
         async for event in machine.listen():
             print(event)
 
