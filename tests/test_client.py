@@ -10,6 +10,7 @@ import pytest
 from maro_api import (
     ROOT_CA,
     Action,
+    CupTraySetting,
     MachineStatus,
     MaroAuthError,
     MaroBadRequestError,
@@ -22,6 +23,7 @@ from maro_api import (
     MaroUnreachableError,
     Model,
     ProfileMode,
+    ProfileSetting,
     UpdateState,
 )
 from maro_api.client import _client_ssl_context
@@ -43,14 +45,35 @@ async def test_get_status(client: MaroClient, maro: FakeMaro) -> None:
     assert status.status is MachineStatus.SLEEPING
     assert status.update is None
 
+    assert status.machine is not None
+    assert status.machine.heater.cup_tray_target is None
+    assert status.machine.heater.preheat_percent is None
+    assert status.machine.active_profile == "1/2/3"
+
     maro.update = "ready"
     assert (await client.get_status()).update is UpdateState.READY
+
+
+async def test_status_without_machine(client: MaroClient, maro: FakeMaro) -> None:
+    maro.machine = False
+    assert (await client.get_status()).machine is None
 
 
 async def test_post_action(client: MaroClient, maro: FakeMaro) -> None:
     status = await client.post_action(Action.PREHEAT)
     assert status.status is MachineStatus.PREHEATING
     assert maro.status == "preheating"
+    assert status.machine is not None
+    assert status.machine.heater.cup_tray_target == 45
+    assert status.machine.heater.preheat_percent == 40
+
+
+async def test_post_action_with_data(client: MaroClient, maro: FakeMaro) -> None:
+    status = await client.post_action(Action.SET_CUP_TRAY, CupTraySetting(35.6))
+    assert maro.cup_tray == 36
+    status = await client.post_action(Action.SET_PROFILE, ProfileSetting("1/4/5"))
+    assert status.machine is not None
+    assert status.machine.active_profile == "1/4/5"
 
 
 async def test_get_profiles(client: MaroClient) -> None:
@@ -95,16 +118,24 @@ async def test_busy(client: MaroClient, maro: FakeMaro) -> None:
         await client.post_action(Action.SLEEP)
     with pytest.raises(MaroBusyError):
         await client.select_profile("1/4/5")
+    with pytest.raises(MaroBusyError):
+        await client.post_action(Action.SET_PROFILE, ProfileSetting("1/4/5"))
 
 
 async def test_profile_not_found(client: MaroClient) -> None:
     with pytest.raises(MaroNotFoundError):
         await client.select_profile("9/9/9")
+    with pytest.raises(MaroNotFoundError):
+        await client.post_action(Action.SET_PROFILE, ProfileSetting("9/9/9"))
 
 
 async def test_bad_request(client: MaroClient) -> None:
     with pytest.raises(MaroBadRequestError):
         await client.post_action("descale")  # type: ignore[arg-type]
+    with pytest.raises(MaroBadRequestError):
+        await client.post_action(Action.SET_CUP_TRAY)
+    with pytest.raises(MaroBadRequestError):
+        await client.post_action(Action.SET_CUP_TRAY, CupTraySetting(60))
 
 
 @pytest.mark.parametrize(
