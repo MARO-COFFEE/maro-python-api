@@ -7,6 +7,24 @@ from dataclasses import dataclass
 from ._enum import OpenStrEnum
 
 
+@dataclass(frozen=True, slots=True)
+class Heater:
+    """
+    The machine's heaters
+    """
+
+    cup_tray_target: float | None
+    """
+    Cup tray target temperature in °C, `0` when switched off. `null` while the machine cannot heat it:
+    asleep (Eco Mode), circulating, brewing or steaming.
+
+    """
+    preheat_percent: int | None
+    """
+    Preheating progress: `0` to `100`. `null` while it does not heat up
+    """
+
+
 class MachineStatus(OpenStrEnum):
     """
     What the machine is doing.
@@ -70,13 +88,31 @@ class Model(OpenStrEnum):
     MM1 = "mm1"
 
 
+@dataclass(frozen=True, slots=True)
+class CupTraySetting:
+    """
+    The cup tray's new temperature
+    """
+
+    temperature: float
+    """
+    In °C, rounded to whole degrees. `30` and below switch it off
+    """
+
+
 class Action(OpenStrEnum):
     """
-    `preheat`: wake the machine, which heats up. `sleep`: send it to sleep
+    - `preheat`: wake the machine, which heats up
+    - `sleep`: send it to sleep
+    - `set_cup_tray`: set the cup tray to `data.temperature`
+    - `set_profile`: make `data.profile_id` the active profile
+
     """
 
     PREHEAT = "preheat"
     SLEEP = "sleep"
+    SET_CUP_TRAY = "set_cup_tray"
+    SET_PROFILE = "set_profile"
 
 
 class ProfileMode(OpenStrEnum):
@@ -121,25 +157,25 @@ class Info:
 
 
 @dataclass(frozen=True, slots=True)
-class Status:
+class Machine:
     """
-    What the machine is doing
+    The machine's state in regards to brewing
     """
 
-    status: MachineStatus
-    update: UpdateState | None
+    heater: Heater
+    active_profile: ProfileId | None
     """
-    A newer app or OS version on its way in, or null without one
+    The currently selected profile, as in `GET /api/v1/profiles`. `null` without one
     """
 
 
 @dataclass(frozen=True, slots=True)
-class ActionRequest:
+class ProfileSetting:
     """
-    What to do
+    The profile to select
     """
 
-    action: Action
+    profile_id: ProfileId
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +204,33 @@ class Profile:
     The coffee's roaster
     """
     mode: ProfileMode
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    """
+    What the machine is doing
+    """
+
+    status: MachineStatus
+    update: UpdateState | None
+    """
+    A newer app or OS version on its way in, or null without one
+    """
+    machine: Machine | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ActionRequest:
+    """
+    What to do, and the action's parameters in `data`
+    """
+
+    action: Action
+    data: CupTraySetting | ProfileSetting | None = None
+    """
+    The action's payload
+    """
 
 
 @dataclass(frozen=True, slots=True)
