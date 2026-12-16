@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "maro-api"
-version = "1.0.1"
+version = "1.1.0"
 description = "Async client for the local REST API of MARO espresso machines"
 readme = "README.md"
 license = "MIT"
@@ -65,3 +65,7 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "ASYNC", "PT", "C4", "PIE", "RET"]
+
+[tool.ruff.lint.per-file-ignores]
+# the spec's descriptions
+"src/maro_api/models.py" = ["E501"]

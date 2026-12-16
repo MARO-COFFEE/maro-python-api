@@ -32,6 +32,8 @@ OPTIONS = (
     "--no-formatters",
 )
 SCALARS = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
+# fields newer than API v1, which older machines leave out
+LATER = {"Status": ["machine"]}
 
 
 def _ref(schema: dict[str, Any]) -> str:
@@ -40,6 +42,22 @@ def _ref(schema: dict[str, Any]) -> str:
 
 def _snake(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _kind(schema: dict[str, Any]) -> str:
+    if "$ref" in schema:
+        return _ref(schema)
+    if "oneOf" in schema:
+        return " | ".join(_kind(item) for item in schema["oneOf"])
+    return "None" if schema["type"] == "null" else SCALARS[schema["type"]]
+
+
+def _params(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    required = schema.get("required", [])
+    return [
+        {"name": name, "kind": _kind(prop), "required": name in required}
+        for name, prop in schema["properties"].items()
+    ]
 
 
 def _doc(text: str) -> str:
@@ -59,10 +77,7 @@ def _operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
             params = []
             if body := op.get("requestBody"):
                 model = schemas[_ref(body["content"]["application/json"]["schema"])]
-                for name, prop in model["properties"].items():
-                    params.append(
-                        (name, _ref(prop) if "$ref" in prop else SCALARS[prop["type"]])
-                    )
+                params = _params(model)
             stream = ok.get("text/event-stream", {}).get("itemSchema")
             ops.append(
                 {
@@ -106,6 +121,9 @@ def _models(spec: dict[str, Any], events: list[dict[str, str]]) -> str:
     """Dataclasses and enums from datamodel-code-generator, without the events."""
     skip = {e["cls"] for e in events}
     schemas = {k: v for k, v in spec["components"]["schemas"].items() if k not in skip}
+    for name, fields in LATER.items():
+        required = [f for f in schemas[name]["required"] if f not in fields]
+        schemas[name] = {**schemas[name], "required": required}
     trimmed = {
         **spec,
         "paths": {},
@@ -132,9 +150,9 @@ def render() -> dict[Path, str]:
     models = {e["data"] for e in events} | {
         op["returns"] for op in ops if op["returns"]
     }
-    models |= {
-        kind for op in ops for _, kind in op["params"] if kind not in SCALARS.values()
-    }
+    params = [p for op in ops for p in op["params"]]
+    models |= {kind for p in params for kind in p["kind"].split(" | ")}
+    models -= {*SCALARS.values(), "None"}
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(TEMPLATES),
         keep_trailing_newline=True,

@@ -5,7 +5,7 @@ import contextlib
 import os
 import sys
 
-from maro_api import Action, MaroClient
+from maro_api import Action, CupTraySetting, MaroClient, ProfileSetting
 
 
 async def main(host: str, token: str) -> None:
@@ -16,12 +16,15 @@ async def main(host: str, token: str) -> None:
         print(f"profiles: {len(profiles.profiles)}, active {profiles.active}")
 
         print("preheat:", await client.post_action(Action.PREHEAT))
+        tray = CupTraySetting(45)
+        print("cup tray:", await client.post_action(Action.SET_CUP_TRAY, tray))
 
-        # to another profile and back
+        # to another profile over /profiles, and back with the set_profile action
         start = profiles.active or profiles.profiles[0].id
         other = next((p.id for p in profiles.profiles if p.id != start), start)
         print("select_profile:", (await client.select_profile(other)).active)
-        print("select_profile:", (await client.select_profile(start)).active)
+        back = await client.post_action(Action.SET_PROFILE, ProfileSetting(start))
+        print("set_profile:", back.machine.active_profile if back.machine else None)
 
         print("sleep:", await client.post_action(Action.SLEEP))
 

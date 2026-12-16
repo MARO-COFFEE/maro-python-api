@@ -76,6 +76,9 @@ class FakeMaro:
     status: str = "sleeping"
     update: str | None = None
     active: str | None = "1/2/3"
+    cup_tray: float = 45
+    # False answers as machines before 2.2.2, without "machine" in the status
+    machine: bool = True
     profiles: list[dict[str, Any]] = field(
         default_factory=lambda: [
             {
@@ -140,8 +143,15 @@ class FakeMaro:
         self.status = status
         self.send(_event("status", self._status_body()))
 
-    def _status_body(self) -> dict[str, str | None]:
-        return {"status": self.status, "update": self.update}
+    def _status_body(self) -> dict[str, Any]:
+        body: dict[str, Any] = {"status": self.status, "update": self.update}
+        if self.machine:
+            heater = {
+                "cup_tray_target": None if self.status == "sleeping" else self.cup_tray,
+                "preheat_percent": 40 if self.status == "preheating" else None,
+            }
+            body["machine"] = {"heater": heater, "active_profile": self.active}
+        return body
 
     def close_streams(self) -> None:
         """End every open stream, as when the machine evicts them."""
@@ -199,13 +209,26 @@ class FakeMaro:
 
     async def _post_action(self, request: web.Request) -> web.Response:
         body = await request.json()
-        if body.get("action") not in ("preheat", "sleep"):
+        action, data = body.get("action"), body.get("data") or {}
+        if action not in ("preheat", "sleep", "set_cup_tray", "set_profile"):
+            raise web.HTTPBadRequest
+        if action == "set_cup_tray":
+            temperature = data.get("temperature")
+            if not isinstance(temperature, (int, float)) or temperature > 55:
+                raise web.HTTPBadRequest
+            self.cup_tray = 0 if temperature <= 30 else round(temperature)
+            return web.json_response(self._status_body())
+        if action == "set_profile" and not isinstance(data.get("profile_id"), str):
             raise web.HTTPBadRequest
         if self.status not in READY:
             raise web.HTTPConflict
-        if body["action"] == "preheat" and self.status == "sleeping":
+        if action == "set_profile":
+            if data["profile_id"] not in {p["id"] for p in self.profiles}:
+                raise web.HTTPNotFound
+            self.active = data["profile_id"]
+        elif action == "preheat" and self.status == "sleeping":
             self.status = "preheating"
-        elif body["action"] == "sleep":
+        elif action == "sleep":
             self.status = "sleeping"
         return web.json_response(self._status_body())
 
