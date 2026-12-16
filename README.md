@@ -16,16 +16,19 @@ uv pip install maro-api
 ```python
 import asyncio
 
-from maro_api import Action, MaroClient
+from maro_api import Action, CupTraySetting, MaroClient, ProfileSetting
 
 
 async def main():
     async with MaroClient("192.168.1.50", "your API token") as machine:
         print(await machine.get_status())
         await machine.post_action(Action.PREHEAT)
+        await machine.post_action(Action.SET_CUP_TRAY, CupTraySetting(45))
 
         profiles = await machine.get_profiles()
-        await machine.select_profile(profiles.profiles[-1].id)
+        first, last = profiles.profiles[0].id, profiles.profiles[-1].id
+        await machine.select_profile(last)
+        await machine.post_action(Action.SET_PROFILE, ProfileSetting(first))
 
         await machine.post_action(Action.SLEEP)
 
