@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "maro-api"
-version = "1.0.1"
+version = "1.1.0"
 description = "Async client for the local REST API of MARO espresso machines"
 readme = "README.md"
 license = "MIT"
