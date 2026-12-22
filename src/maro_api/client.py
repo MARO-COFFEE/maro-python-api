@@ -102,14 +102,16 @@ class MaroClient(Operations):
         If only an injected session is closed, by its owner, this notices when
         the read timeout or the delay before reconnecting is over.
         """
+        loop = asyncio.get_running_loop()
         connected: bool | None = None
         delay = min_delay
         while not self._is_closed():
             error: MaroError | None = None
+            connected_at: float | None = None
             try:
                 async for event in self.get_events():
                     if not connected:
-                        connected, delay = True, min_delay
+                        connected, connected_at = True, loop.time()
                         yield Connected()
                         self._raise_if_closed()
                     yield event
@@ -123,6 +125,10 @@ class MaroClient(Operations):
                 error = err
             if self._is_closed():
                 return
+            # The machine sends events right at connect, so receiving some does
+            # not mean the connection is any good. Having lasted does.
+            if connected_at is not None and loop.time() - connected_at > max_delay:
+                delay = min_delay
             if connected is not False:
                 connected = False
                 yield Disconnected(error)

@@ -396,3 +396,42 @@ async def test_invalid_event_is_skipped(
     assert len(warnings) == 1
     assert "profiles" in warnings[0].getMessage()
     await events.aclose()  # type: ignore[attr-defined]
+
+
+async def _delays(
+    client: MaroClient, monkeypatch: pytest.MonkeyPatch, lasting: float
+) -> list[float]:
+    """The backoff's delays while each connection breaks after the given time."""
+    delays: list[float] = []
+    sleep = asyncio.sleep
+
+    async def break_soon() -> AsyncIterator[Any]:
+        yield "event"
+        await sleep(lasting)
+
+    async def record(delay: float) -> None:
+        delays.append(delay)
+        await sleep(0)
+
+    monkeypatch.setattr(client, "get_events", break_soon)
+    monkeypatch.setattr("maro_api.client.asyncio.sleep", record)
+    monkeypatch.setattr("maro_api.client.random.uniform", lambda low, high: high)
+    events = client.listen(min_delay=0.01, max_delay=0.05)
+    while len(delays) < 5:
+        await _next(events)
+    await events.aclose()  # type: ignore[attr-defined]
+    return delays
+
+
+async def test_backoff_grows_while_connections_break_at_once(
+    client: MaroClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delays = await _delays(client, monkeypatch, lasting=0)
+    assert delays == pytest.approx([0.01, 0.02, 0.04, 0.05, 0.05])
+
+
+async def test_backoff_resets_after_a_lasting_connection(
+    client: MaroClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delays = await _delays(client, monkeypatch, lasting=0.07)
+    assert delays == pytest.approx([0.01] * 5)
