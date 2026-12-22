@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -372,3 +373,26 @@ async def test_listen_ends_when_an_injected_session_is_closed(
     await session.close()
     # Nobody tells the client, so it notices at the read timeout.
     await asyncio.wait_for(task, 2)
+
+
+async def test_invalid_event_is_skipped(
+    client: MaroClient, maro: FakeMaro, caplog: pytest.LogCaptureFixture
+) -> None:
+    del maro.profiles[0]["coffee"]
+    events = _listen(client)
+    assert isinstance(await _next(events), Connected)
+    assert isinstance(await _next(events), StatusEvent)
+
+    # In one chunk with a valid event, which must not get lost.
+    maro.send(
+        b"event: profiles\ndata: not json\n\n"
+        b'event: status\ndata: {"status": "panic", "update": null}\n\n'
+    )
+    event = await _next(events)
+    assert isinstance(event, StatusEvent)
+    assert event.data.status is MachineStatus.PANIC
+    assert maro.streams_opened == 1
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "profiles" in warnings[0].getMessage()
+    await events.aclose()  # type: ignore[attr-defined]
