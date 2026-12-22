@@ -35,6 +35,8 @@ REQUEST_TIMEOUT = 10.0
 KEEP_ALIVE = 60.0
 STREAM_READ_TIMEOUT = 2.5 * KEEP_ALIVE
 
+_DECODE_ERRORS = (ValueError, MissingField, InvalidFieldValue)
+
 
 @dataclass(frozen=True, slots=True)
 class Connected:
@@ -181,6 +183,7 @@ class MaroClient(Operations):
             async with response:
                 _raise_for_status(response, "GET", path, errors)
                 parser = EventStreamParser()
+                invalid: set[str] = set()
                 while True:
                     self._raise_if_closed()
                     chunk = await self._wait(
@@ -189,7 +192,21 @@ class MaroClient(Operations):
                     if not chunk:
                         return
                     for message in parser.feed(chunk):
-                        if (event := decode(message.event, message.data)) is not None:
+                        try:
+                            event = decode(message.event, message.data)
+                        except _DECODE_ERRORS as err:
+                            # Resent regularly, so warn only once per connection.
+                            _LOGGER.log(
+                                logging.DEBUG
+                                if message.event in invalid
+                                else logging.WARNING,
+                                "Skipping an invalid %s event: %s",
+                                message.event,
+                                err,
+                            )
+                            invalid.add(message.event)
+                            continue
+                        if event is not None:
                             yield event
                             self._raise_if_closed()
 
@@ -248,12 +265,7 @@ def _translate_errors(request: str) -> Iterator[None]:
         ) from err
     except (aiohttp.ClientSSLError, ssl.SSLError) as err:
         raise MaroConnectionError(f"TLS error during {request}: {err}") from err
-    except (
-        aiohttp.ContentTypeError,
-        ValueError,
-        MissingField,
-        InvalidFieldValue,
-    ) as err:
+    except (aiohttp.ContentTypeError, *_DECODE_ERRORS) as err:
         raise MaroConnectionError(f"Invalid answer to {request}: {err}") from err
     except TimeoutError as err:
         raise MaroUnreachableError(f"Timeout during {request}") from err
