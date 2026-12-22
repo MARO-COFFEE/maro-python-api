@@ -146,6 +146,29 @@ async def test_listen_survives_a_switched_off_machine(
     await events.aclose()  # type: ignore[attr-defined]
 
 
+async def test_listen_survives_a_long_outage(
+    client: MaroClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2.0**1024 does not fit into a float, so the backoff must not get there.
+    get_events = client.get_events
+    attempts = 0
+
+    async def fail_often() -> AsyncIterator[Any]:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 1100:
+            raise MaroUnreachableError("switched off")
+        async for event in get_events():
+            yield event
+
+    monkeypatch.setattr(client, "get_events", fail_often)
+    events = client.listen(min_delay=1e-6, max_delay=1e-5)
+    assert isinstance(await _next(events), Disconnected)
+    assert isinstance(await _next(events), Connected)
+    assert isinstance(await _next(events), StatusEvent)
+    await events.aclose()  # type: ignore[attr-defined]
+
+
 async def test_listen_reports_a_machine_down_from_the_start(
     client: MaroClient, maro: FakeMaro
 ) -> None:

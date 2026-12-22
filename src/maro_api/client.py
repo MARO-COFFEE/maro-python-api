@@ -88,13 +88,13 @@ class MaroClient(Operations):
         self, *, min_delay: float = 1.0, max_delay: float = 60.0
     ) -> AsyncIterator[Event | Connected | Disconnected]:
         connected: bool | None = None
-        failures = 0
+        delay = min_delay
         while True:
             error: MaroError | None = None
             try:
                 async for event in self.get_events():
                     if not connected:
-                        connected, failures = True, 0
+                        connected, delay = True, min_delay
                         yield Connected()
                     yield event
             except (MaroAuthError, MaroCertificateError):
@@ -108,9 +108,9 @@ class MaroClient(Operations):
             if connected is not False:
                 connected = False
                 yield Disconnected(error)
-            delay = min(max_delay, min_delay * 2**failures)
-            failures += 1
+            delay = min(max_delay, delay)
             await asyncio.sleep(delay * random.uniform(0.5, 1.0))
+            delay *= 2
 
     async def _request[T](
         self,
