@@ -4,7 +4,7 @@ import asyncio
 import logging
 import random
 import ssl
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from types import TracebackType
@@ -67,6 +67,8 @@ class MaroClient(Operations):
         self._base_url = URL.build(scheme="https", host=host, port=port)
         self._request_timeout = request_timeout
         self._stream_read_timeout = stream_read_timeout
+        self._closed = False
+        self._waits: set[asyncio.Timeout] = set()
 
     async def __aenter__(self) -> Self:
         return self
@@ -80,6 +82,12 @@ class MaroClient(Operations):
         await self.close()
 
     async def close(self) -> None:
+        """End every listen(), and close the session unless it was passed in."""
+        self._closed = True
+        now = asyncio.get_running_loop().time()
+        for wait in self._waits:
+            if not wait.expired():
+                wait.reschedule(now)
         if self._owns_session and self._session is not None:
             await self._session.close()
             self._session = None
@@ -87,15 +95,21 @@ class MaroClient(Operations):
     async def listen(
         self, *, min_delay: float = 1.0, max_delay: float = 60.0
     ) -> AsyncIterator[Event | Connected | Disconnected]:
+        """Yield the events, reconnecting until the client is closed.
+
+        If only an injected session is closed, by its owner, this notices when
+        the read timeout or the delay before reconnecting is over.
+        """
         connected: bool | None = None
         delay = min_delay
-        while True:
+        while not self._is_closed():
             error: MaroError | None = None
             try:
                 async for event in self.get_events():
                     if not connected:
                         connected, delay = True, min_delay
                         yield Connected()
+                        self._raise_if_closed()
                     yield event
             except (MaroAuthError, MaroCertificateError):
                 raise
@@ -105,11 +119,16 @@ class MaroClient(Operations):
                 error = err
             except MaroError as err:
                 error = err
+            if self._is_closed():
+                return
             if connected is not False:
                 connected = False
                 yield Disconnected(error)
+                if self._is_closed():
+                    return
             delay = min(max_delay, delay)
-            await asyncio.sleep(delay * random.uniform(0.5, 1.0))
+            with suppress(MaroConnectionError):  # closed meanwhile
+                await self._wait(asyncio.sleep(delay * random.uniform(0.5, 1.0)), None)
             delay *= 2
 
     async def _request[T](
@@ -143,29 +162,64 @@ class MaroClient(Operations):
         errors: frozenset[int],
     ) -> AsyncIterator[Event]:
         with _translate_errors(f"GET {path}"):
-            async with self._get_session().get(
-                self._base_url.with_path(path),
-                headers={
-                    "Authorization": f"Bearer {self._token}",
-                    "Accept": "text/event-stream",
-                },
-                ssl=self._ssl,
-                server_hostname=CERT_HOSTNAME,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(
-                    total=None,
-                    sock_connect=self._request_timeout,
-                    sock_read=self._stream_read_timeout,
+            response = await self._wait(
+                self._get_session().get(
+                    self._base_url.with_path(path),
+                    headers={
+                        "Authorization": f"Bearer {self._token}",
+                        "Accept": "text/event-stream",
+                    },
+                    ssl=self._ssl,
+                    server_hostname=CERT_HOSTNAME,
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(
+                        total=None, sock_connect=self._request_timeout
+                    ),
                 ),
-            ) as response:
+                self._stream_read_timeout,
+            )
+            async with response:
                 _raise_for_status(response, "GET", path, errors)
                 parser = EventStreamParser()
-                async for chunk in response.content.iter_any():
+                while True:
+                    self._raise_if_closed()
+                    chunk = await self._wait(
+                        response.content.readany(), self._stream_read_timeout
+                    )
+                    if not chunk:
+                        return
                     for message in parser.feed(chunk):
                         if (event := decode(message.event, message.data)) is not None:
                             yield event
+                            self._raise_if_closed()
+
+    async def _wait[T](self, awaitable: Awaitable[T], timeout: float | None) -> T:  # noqa: ASYNC109
+        """Await something of a stream, until the timeout or close().
+
+        aiohttp's own read timeout does not do: closing the session cancels it
+        without waking the reader, who would then wait forever.
+        """
+        try:
+            async with asyncio.timeout(timeout) as wait:
+                self._waits.add(wait)
+                try:
+                    return await awaitable
+                finally:
+                    self._waits.discard(wait)
+        except TimeoutError:
+            self._raise_if_closed()
+            raise
+
+    def _is_closed(self) -> bool:
+        # An injected session can also be closed by its owner.
+        return self._closed or (self._session is not None and self._session.closed)
+
+    def _raise_if_closed(self) -> None:
+        if self._is_closed():
+            raise MaroConnectionError("The client is closed")
 
     def _get_session(self) -> aiohttp.ClientSession:
+        self._raise_if_closed()
         if self._session is None:
             self._session = aiohttp.ClientSession()
         return self._session
