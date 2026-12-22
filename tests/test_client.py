@@ -251,3 +251,12 @@ async def test_owned_session_is_closed(
     assert session is not None
     await client.close()
     assert session.closed
+
+
+async def test_closed_client_opens_no_new_session(client: MaroClient) -> None:
+    await client.get_status()
+    await client.close()
+    with pytest.raises(MaroConnectionError, match="closed"):
+        await client.get_status()
+    assert client._session is None
+    await client.close()

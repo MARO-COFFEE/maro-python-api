@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
+import aiohttp
 import pytest
 
 from maro_api import (
@@ -15,6 +16,7 @@ from maro_api import (
     MaroAuthError,
     MaroCertificateError,
     MaroClient,
+    MaroConnectionError,
     MaroResponseError,
     MaroUnreachableError,
     ProfilesEvent,
@@ -240,3 +242,133 @@ async def test_listen_retries_server_errors(client: MaroClient, maro: FakeMaro) 
     del maro.answers["/api/v1/events"]
     assert isinstance(await _next(events), Connected)
     await events.aclose()  # type: ignore[attr-defined]
+
+
+async def _collect(events: AsyncIterator[Any], received: list[Any]) -> None:
+    async for event in events:
+        received.append(event)
+
+
+async def test_close_ends_a_waiting_listen(client: MaroClient, maro: FakeMaro) -> None:
+    received: list[Any] = []
+    task = asyncio.create_task(_collect(_listen(client), received))
+    await asyncio.sleep(0.2)
+    assert len(received) == 3
+
+    await client.close()
+    await asyncio.wait_for(task, 0.5)  # sooner than the 1 s read timeout
+    assert len(received) == 3
+    assert maro.streams_opened == 1
+
+
+async def test_close_ends_listen_during_the_backoff(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    await maro.stop()
+    events = client.listen(min_delay=60)
+    assert isinstance(await _next(events), Disconnected)
+    task = asyncio.create_task(_collect(events, []))
+    await asyncio.sleep(0.05)
+
+    await client.close()
+    await asyncio.wait_for(task, 0.5)
+    assert client._session is None
+
+
+@pytest.mark.parametrize("received", [1, 4])
+async def test_close_drops_the_events_already_received(
+    client: MaroClient, maro: FakeMaro, received: int
+) -> None:
+    # Closed while the caller handles Connected or an event, with more to come.
+    events = _listen(client)
+    for _ in range(min(received, 3)):
+        await _next(events)
+    if received > 3:
+        maro.send(b'event: status\ndata: {"status": "idle", "update": null}\n\n' * 3)
+        await _next(events)
+
+    await client.close()
+    rest: list[Any] = []
+    await asyncio.wait_for(_collect(events, rest), 0.5)
+    assert rest == []
+
+
+async def test_close_at_disconnected_skips_the_backoff(
+    client: MaroClient, maro: FakeMaro
+) -> None:
+    await maro.stop()
+    events = client.listen(min_delay=60)
+    assert isinstance(await _next(events), Disconnected)
+
+    await client.close()
+    await asyncio.wait_for(_collect(events, []), 0.5)
+
+
+async def test_close_ends_listen_while_connecting(
+    certificate: ServerCertificate,
+) -> None:
+    async def never_answer(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.read()
+        writer.close()
+
+    server = await asyncio.start_server(never_answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    client = MaroClient("127.0.0.1", TOKEN, ca_cert=certificate.ca_pem, port=port)
+    task = asyncio.create_task(_collect(_listen(client), []))
+    await asyncio.sleep(0.1)
+
+    await client.close()
+    await asyncio.wait_for(task, 0.5)
+    server.close()
+
+
+async def test_close_fails_a_waiting_get_events(client: MaroClient) -> None:
+    task = asyncio.create_task(_collect(client.get_events(), []))
+    await asyncio.sleep(0.2)
+    await client.close()
+    with pytest.raises(MaroConnectionError, match="closed"):
+        await asyncio.wait_for(task, 0.5)
+
+
+async def test_close_ends_listen_but_not_an_injected_session(
+    maro: FakeMaro, certificate: ServerCertificate
+) -> None:
+    async with aiohttp.ClientSession() as session:
+        client = MaroClient(
+            "127.0.0.1",
+            TOKEN,
+            session=session,
+            ca_cert=certificate.ca_pem,
+            port=maro.port,
+        )
+        task = asyncio.create_task(_collect(_listen(client), []))
+        await asyncio.sleep(0.2)
+        await client.close()
+        await asyncio.wait_for(task, 0.5)
+        assert not session.closed
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_listen_ends_when_an_injected_session_is_closed(
+    maro: FakeMaro, certificate: ServerCertificate, waiting: bool
+) -> None:
+    session = aiohttp.ClientSession()
+    client = MaroClient(
+        "127.0.0.1",
+        TOKEN,
+        session=session,
+        ca_cert=certificate.ca_pem,
+        port=maro.port,
+        stream_read_timeout=0.5,
+    )
+    events = _listen(client)
+    for _ in range(3):
+        await _next(events)
+    task = asyncio.create_task(_collect(events, []))
+    if waiting:
+        await asyncio.sleep(0.1)
+    await session.close()
+    # Nobody tells the client, so it notices at the read timeout.
+    await asyncio.wait_for(task, 2)
