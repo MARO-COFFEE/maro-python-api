@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 import ssl
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -25,6 +26,8 @@ from .exceptions import (
     MaroUnreachableError,
 )
 from .sse import EventStreamParser
+
+_LOGGER = logging.getLogger(__name__)
 
 DEFAULT_PORT = 443
 CERT_HOSTNAME = "maro-api"
